@@ -1,0 +1,471 @@
+import React, { useState } from 'react';
+import {
+  Alert,
+  Image,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
+import { ScreenContainer } from '../../components/ScreenContainer';
+import { OnboardingHeader } from '../../components/OnboardingHeader';
+import { PrimaryButton, SelectableChip } from '../../components/Buttons';
+import { useApp } from '../../store/AppContext';
+import { GenderOption } from '../../types/models';
+import { Colors, Layout, Radii, Spacing, Typography } from '../../theme/tokens';
+
+const SAMPLE_PHOTOS = [
+  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&q=80',
+  'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=800&q=80',
+  'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?w=800&q=80',
+];
+
+export default function OnboardingStep1() {
+  const { session, currentUser, updateCurrentUser, setOnboardingStage } = useApp();
+
+  const [photos, setPhotos] = useState<string[]>(currentUser.photos);
+  const [firstName, setFirstName] = useState(currentUser.firstName);
+  const [username, setUsername] = useState(currentUser.username);
+  const [dob, setDob] = useState(currentUser.dateOfBirth);
+  const [city, setCity] = useState(currentUser.city);
+  const [gender, setGender] = useState<GenderOption>(currentUser.gender);
+  const [error, setError] = useState<string | null>(null);
+
+  const isGoogle = session?.provider === 'google';
+
+  const handlePickPhoto = async (slotIndex: number) => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert(
+        'Photo Library Permission',
+        'Allow photo access in Settings to upload your photos, or add a sample photo to preview.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Use Sample Photo',
+            onPress: () => {
+              const next = [...photos];
+              next[slotIndex] = SAMPLE_PHOTOS[slotIndex % SAMPLE_PHOTOS.length];
+              setPhotos(next.filter(Boolean));
+            },
+          },
+        ],
+      );
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [4, 5],
+      quality: 0.8,
+    });
+
+    if (!result.canceled && result.assets[0]?.uri) {
+      const next = [...photos];
+      next[slotIndex] = result.assets[0].uri;
+      setPhotos(next.filter(Boolean));
+    }
+  };
+
+  const handleDetectCity = async () => {
+    const perm = await Location.requestForegroundPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert(
+        'Location Permission Denied',
+        'No problem—you can type your city manually below.',
+      );
+      return;
+    }
+    try {
+      const pos = await Location.getCurrentPositionAsync({});
+      const places = await Location.reverseGeocodeAsync({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+      });
+      if (places[0]?.city) {
+        setCity(places[0].city);
+      }
+    } catch {
+      // Keep manual city entry
+    }
+  };
+
+  const handleContinue = async () => {
+    if (photos.length < 2) {
+      setError('Minimum 2 photos required to continue.');
+      return;
+    }
+    if (!firstName.trim()) {
+      setError('Please enter your first name.');
+      return;
+    }
+    if (!username.trim()) {
+      setError('Please choose a username.');
+      return;
+    }
+    if (!dob.trim()) {
+      setError('Please enter your date of birth.');
+      return;
+    }
+    if (!city.trim()) {
+      setError('Please enter your city.');
+      return;
+    }
+
+    setError(null);
+    updateCurrentUser({
+      photos,
+      firstName: firstName.trim(),
+      username: username.replace(/^@/, '').trim(),
+      dateOfBirth: dob.trim(),
+      city: city.trim(),
+      gender,
+    });
+    await setOnboardingStage(2);
+    router.push('/onboarding/step2');
+  };
+
+  return (
+    <ScreenContainer scroll constrainFormWidth>
+      <OnboardingHeader step={1} onBack={() => router.replace('/auth')} />
+
+      <Text style={styles.title}>The essentials</Text>
+      <Text style={styles.subtitle}>
+        Tell people who you are. You stay in control of what’s published.
+      </Text>
+
+      {isGoogle && (
+        <View style={styles.googleBanner}>
+          <Ionicons name="information-circle-outline" size={18} color={Colors.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.googleTitle}>Confirm your Google details</Text>
+            <Text style={styles.googleBody}>
+              We pre-filled your name and photo from Google. Review and approve before publishing.
+            </Text>
+          </View>
+        </View>
+      )}
+
+      <View style={styles.avatarRow}>
+        <Pressable onPress={() => handlePickPhoto(0)} style={styles.avatarCircle}>
+          {photos[0] ? (
+            <Image source={{ uri: photos[0] }} style={styles.avatarImage} />
+          ) : (
+            <Ionicons name="person-add-outline" size={26} color={Colors.textSecondary} />
+          )}
+          <View style={styles.cameraBadge}>
+            <Ionicons name="camera" size={14} color={Colors.textOnPrimary} />
+          </View>
+        </Pressable>
+
+        <View style={{ flex: 1 }}>
+          <Text style={styles.photoHeading}>
+            {photos[0] ? 'Profile photo' : 'Add a profile photo'}
+          </Text>
+          <Text style={styles.photoSub}>
+            Clear face photo works best. Tap the camera to set.
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.slotsRow}>
+        {[0, 1, 2].map((slot) => {
+          const uri = photos[slot];
+          return (
+            <Pressable
+              key={slot}
+              onPress={() => handlePickPhoto(slot)}
+              style={styles.photoSlot}
+            >
+              {uri ? (
+                <Image source={{ uri }} style={styles.slotImage} />
+              ) : (
+                <Ionicons name="add" size={22} color={Colors.textSecondary} />
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <View style={styles.minPhotosRow}>
+        <Ionicons name="information-circle-outline" size={14} color={Colors.primary} />
+        <Text style={styles.minPhotosText}>
+          Minimum 2 photos required to continue. ({photos.length}/2 added)
+        </Text>
+      </View>
+
+      <View style={styles.fieldGroup}>
+        <Text style={styles.label}>First name</Text>
+        <TextInput
+          value={firstName}
+          onChangeText={setFirstName}
+          placeholder="Enter your first name"
+          placeholderTextColor={Colors.textMuted}
+          style={styles.input}
+        />
+      </View>
+
+      <View style={styles.fieldGroup}>
+        <Text style={styles.label}>Username</Text>
+        <View style={styles.prefixInput}>
+          <Text style={styles.prefixAt}>@</Text>
+          <TextInput
+            value={username}
+            onChangeText={setUsername}
+            placeholder="hangout_482"
+            placeholderTextColor={Colors.textMuted}
+            autoCapitalize="none"
+            style={styles.prefixInner}
+          />
+        </View>
+      </View>
+
+      <View style={styles.twoCol}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.label}>Date of birth</Text>
+          <View style={styles.iconInput}>
+            <TextInput
+              value={dob}
+              onChangeText={setDob}
+              placeholder="mm/dd/yyyy"
+              placeholderTextColor={Colors.textMuted}
+              style={styles.iconInner}
+            />
+            <Ionicons name="calendar-outline" size={16} color={Colors.textSecondary} />
+          </View>
+        </View>
+
+        <View style={{ flex: 1 }}>
+          <View style={styles.cityLabelRow}>
+            <Text style={styles.label}>Location</Text>
+            <Pressable onPress={handleDetectCity}>
+              <Text style={styles.detectLink}>Detect</Text>
+            </Pressable>
+          </View>
+          <TextInput
+            value={city}
+            onChangeText={setCity}
+            placeholder="Your city"
+            placeholderTextColor={Colors.textMuted}
+            style={styles.input}
+          />
+        </View>
+      </View>
+
+      <View style={styles.fieldGroup}>
+        <Text style={styles.label}>Gender</Text>
+        <View style={styles.genderRow}>
+          {(['Woman', 'Man', 'Non-binary'] as GenderOption[]).map((g) => (
+            <SelectableChip
+              key={g}
+              label={g}
+              selected={gender === g}
+              onPress={() => setGender(g)}
+            />
+          ))}
+        </View>
+      </View>
+
+      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+      <PrimaryButton
+        title={isGoogle ? 'Confirm & Continue' : 'Continue'}
+        onPress={handleContinue}
+        style={{ marginTop: Spacing.md, marginBottom: Spacing.xl }}
+      />
+    </ScreenContainer>
+  );
+}
+
+const styles = StyleSheet.create({
+  title: {
+    ...Typography.h1,
+    color: Colors.textPrimary,
+    marginBottom: Spacing.xxs,
+  },
+  subtitle: {
+    ...Typography.body,
+    color: Colors.textSecondary,
+    marginBottom: Spacing.md,
+  },
+  googleBanner: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    backgroundColor: Colors.surfaceTinted,
+    borderRadius: Radii.md,
+    padding: Spacing.md,
+    marginBottom: Spacing.md,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  googleTitle: {
+    ...Typography.label,
+    color: Colors.textPrimary,
+    marginBottom: 2,
+  },
+  googleBody: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+  },
+  avatarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+    marginBottom: Spacing.md,
+  },
+  avatarCircle: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: Colors.surfaceTinted,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: Colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 36,
+  },
+  cameraBadge: {
+    position: 'absolute',
+    right: -2,
+    top: -2,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: Colors.background,
+  },
+  photoHeading: {
+    ...Typography.bodyMedium,
+    color: Colors.textPrimary,
+  },
+  photoSub: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+  },
+  slotsRow: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    marginBottom: Spacing.xs,
+  },
+  photoSlot: {
+    flex: 1,
+    aspectRatio: 1,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.surfaceTinted,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: Colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  slotImage: {
+    width: '100%',
+    height: '100%',
+  },
+  minPhotosRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: Spacing.lg,
+  },
+  minPhotosText: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+  },
+  fieldGroup: {
+    marginBottom: Spacing.md,
+  },
+  label: {
+    ...Typography.label,
+    color: Colors.textPrimary,
+    marginBottom: Spacing.xs,
+  },
+  input: {
+    minHeight: Layout.minTouchTarget,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    paddingHorizontal: Spacing.md,
+    ...Typography.body,
+    color: Colors.textPrimary,
+  },
+  prefixInput: {
+    minHeight: Layout.minTouchTarget,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    paddingHorizontal: Spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  prefixAt: {
+    ...Typography.bodyMedium,
+    color: Colors.textSecondary,
+  },
+  prefixInner: {
+    flex: 1,
+    ...Typography.body,
+    color: Colors.textPrimary,
+  },
+  twoCol: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    marginBottom: Spacing.md,
+  },
+  iconInput: {
+    minHeight: Layout.minTouchTarget,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    paddingHorizontal: Spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  iconInner: {
+    flex: 1,
+    ...Typography.body,
+    color: Colors.textPrimary,
+  },
+  cityLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  detectLink: {
+    ...Typography.captionBold,
+    color: Colors.primary,
+    marginBottom: Spacing.xs,
+  },
+  genderRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.xs,
+  },
+  errorText: {
+    ...Typography.captionBold,
+    color: Colors.error,
+    marginBottom: Spacing.xs,
+  },
+});
+
