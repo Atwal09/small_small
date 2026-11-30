@@ -18,6 +18,7 @@ export default function ExpandedProfileScreen() {
     conversations,
     likeProfile,
     passProfile,
+    unmatchUser,
     openOrCreateChatWithProfile,
     blockUser,
     reportUser,
@@ -176,11 +177,42 @@ export default function ExpandedProfileScreen() {
       {!isPreview && (
         <View style={styles.stickyBar}>
           {isMatched ? (
-            <PrimaryButton
-              title={`Message ${profile.firstName}`}
-              onPress={handleOpenChat}
-              style={{ flex: 1 }}
-            />
+            <>
+              <IconCircleButton
+                icon={
+                  <Ionicons
+                    name="person-remove-outline"
+                    size={22}
+                    color={Colors.error}
+                  />
+                }
+                onPress={() =>
+                  Alert.alert(
+                    `Unmatch ${profile.firstName}?`,
+                    'Removes this match and disables mutual chat.',
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Unmatch',
+                        style: 'destructive',
+                        onPress: async () => {
+                          await unmatchUser(profile.id);
+                          router.back();
+                        },
+                      },
+                    ],
+                  )
+                }
+                accessibilityLabel={`Unmatch ${profile.firstName}`}
+                size={52}
+                elevated
+              />
+              <PrimaryButton
+                title={`Message ${profile.firstName}`}
+                onPress={handleOpenChat}
+                style={{ flex: 1 }}
+              />
+            </>
           ) : (
             <>
               <IconCircleButton

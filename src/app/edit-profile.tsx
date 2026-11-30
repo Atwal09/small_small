@@ -18,6 +18,11 @@ import {
   PrimaryButton,
   SelectableChip,
 } from '../components/Buttons';
+import { HeightPickerModal } from '../components/WheelPickerModal';
+import {
+  LocationPickerModal,
+  SelectedLocation,
+} from '../components/LocationPickerModal';
 import { useApp } from '../store/AppContext';
 import {
   INTEREST_OPTIONS_MORE,
@@ -27,7 +32,6 @@ import { IntentOption } from '../types/models';
 import { Colors, Layout, Radii, Spacing, Typography } from '../theme/tokens';
 import {
   INPUT_LIMITS,
-  sanitizeCity,
   sanitizeLimitedText,
   sanitizeName,
 } from '../utils/inputValidation';
@@ -46,6 +50,9 @@ export default function EditProfileScreen() {
   const [height, setHeight] = useState(currentUser.height ?? '');
   const [openTo, setOpenTo] = useState<IntentOption[]>(currentUser.openTo);
   const [interests, setInterests] = useState<string[]>(currentUser.interests);
+  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [heightModalVisible, setHeightModalVisible] = useState(false);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
   const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -61,9 +68,8 @@ export default function EditProfileScreen() {
 
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [4, 5],
-      quality: 0.7,
+      allowsEditing: false,
+      quality: 0.72,
       base64: true,
     });
 
@@ -121,6 +127,7 @@ export default function EditProfileScreen() {
         photos,
         firstName: firstName.trim() || currentUser.firstName,
         city: city.trim() || currentUser.city,
+        ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
         bio: bio.trim(),
         profession: profession.trim() || undefined,
         education: education.trim() || undefined,
@@ -189,12 +196,15 @@ export default function EditProfileScreen() {
 
       <View style={styles.field}>
         <Text style={styles.label}>City</Text>
-        <TextInput
-          value={city}
-          onChangeText={(t) => setCity(sanitizeCity(t))}
-          maxLength={INPUT_LIMITS.city}
-          style={styles.input}
-        />
+        <Pressable
+          onPress={() => setLocationModalVisible(true)}
+          style={[styles.input, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}
+        >
+          <Text style={{ ...Typography.body, color: Colors.textPrimary }}>
+            {city || 'Choose city'}
+          </Text>
+          <Ionicons name="location-outline" size={16} color={Colors.primary} />
+        </Pressable>
       </View>
 
       <View style={styles.field}>
@@ -235,12 +245,15 @@ export default function EditProfileScreen() {
 
       <View style={styles.field}>
         <Text style={styles.label}>Height</Text>
-        <TextInput
-          value={height}
-          onChangeText={(t) => setHeight(sanitizeLimitedText(t, INPUT_LIMITS.height))}
-          maxLength={INPUT_LIMITS.height}
-          style={styles.input}
-        />
+        <Pressable
+          onPress={() => setHeightModalVisible(true)}
+          style={[styles.input, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}
+        >
+          <Text style={{ ...Typography.body, color: height ? Colors.textPrimary : Colors.textMuted }}>
+            {height || 'Select ft & in'}
+          </Text>
+          <Ionicons name="resize-outline" size={16} color={Colors.primary} />
+        </Pressable>
       </View>
 
       <View style={styles.field}>
@@ -277,6 +290,25 @@ export default function EditProfileScreen() {
         loading={saving}
         disabled={uploadingSlot !== null}
         style={{ marginTop: Spacing.md, marginBottom: Spacing.xl }}
+      />
+
+      <HeightPickerModal
+        visible={heightModalVisible}
+        initialValue={height}
+        onClose={() => setHeightModalVisible(false)}
+        onSelect={setHeight}
+      />
+
+      <LocationPickerModal
+        visible={locationModalVisible}
+        currentCity={city}
+        onClose={() => setLocationModalVisible(false)}
+        onSelect={(loc: SelectedLocation) => {
+          setCity(loc.city);
+          if (typeof loc.latitude === 'number' && typeof loc.longitude === 'number') {
+            setCoords({ latitude: loc.latitude, longitude: loc.longitude });
+          }
+        }}
       />
     </ScreenContainer>
   );

@@ -96,8 +96,20 @@ interface AppContextValue {
       checksPassed: string[];
     };
   }>;
+  checkLivenessFrame: (payload: {
+    step: 'center' | 'blink' | 'left' | 'right';
+    frameBase64: string;
+    prevFrameBase64?: string;
+  }) => Promise<{
+    faceDetected: boolean;
+    retry: boolean;
+    estimatedGender?: string;
+    estimatedAge?: number;
+    message: string;
+  }>;
   uploadPhoto: (base64: string, mimeType?: string) => Promise<string>;
   logout: () => Promise<void>;
+  deactivateAccount: () => Promise<void>;
   deleteAccount: () => Promise<void>;
 
   // Discover
@@ -109,6 +121,7 @@ interface AppContextValue {
 
   // Connections
   respondToLike: (targetUserId: string, accept: boolean) => Promise<void>;
+  unmatchUser: (targetUserId: string) => Promise<void>;
 
   // Messages
   typingConversationIds: string[];
@@ -165,9 +178,10 @@ const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 const DEFAULT_FILTERS: DiscoveryFilters = {
   maxDistanceKm: 15,
-  ageMin: 20,
+  ageMin: 18,
   ageMax: 35,
   intent: 'All',
+  genderPreference: 'Everyone',
   verifiedOnly: false,
 };
 
@@ -176,12 +190,20 @@ const DEFAULT_SAFETY: SafetySettings = {
   showOnlineStatus: true,
   readReceipts: true,
   allowOpenChatNotes: true,
+  storyExpiryHours: 24,
+  genderPreference: 'Everyone',
+  openChatWho: 'everyone',
+  filterRepeatedOpeners: true,
+  paused: false,
+  blindDateOptIn: true,
+  reduceMotion: false,
+  hapticsEnabled: true,
 };
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isHydrating, setIsHydrating] = useState(true);
   const [bootProgress, setBootProgress] = useState(0.08);
-  const [bootStatus, setBootStatus] = useState('Starting Affordating...');
+  const [bootStatus, setBootStatus] = useState('Connecting...');
   const [isSyncing, setIsSyncing] = useState(false);
   const [apiBaseUrl, setApiBaseUrlState] = useState(getActiveApiBaseUrl());
   const [backendReachable, setBackendReachable] = useState(true);
@@ -277,8 +299,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         if (mounted) {
-          setBootProgress(0.18);
-          setBootStatus('Loading secure session...');
+          setBootProgress(0.2);
+          setBootStatus('Connecting...');
         }
         const savedUrl = await secureStorage.getApiUrl();
         if (savedUrl && mounted) {
@@ -301,8 +323,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (mounted) {
-          setBootProgress(0.45);
-          setBootStatus('Connecting to Affordating server...');
+          setBootProgress(0.5);
+          setBootStatus('Connecting...');
         }
 
         const [healthOk, cfg] = await Promise.all([
@@ -319,8 +341,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         if (parsedSession) {
           if (mounted) {
-            setBootProgress(0.75);
-            setBootStatus('Syncing your matches & nearby feed...');
+            setBootProgress(0.8);
+            setBootStatus('Connecting...');
           }
           await syncWithSession(parsedSession, DEFAULT_FILTERS);
         }
@@ -531,6 +553,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
+  const checkLivenessFrame: AppContextValue['checkLivenessFrame'] = async (payload) => {
+    if (!session) {
+      return {
+        faceDetected: false,
+        retry: true,
+        message: 'Session expired. Please sign in again.',
+      };
+    }
+    return api.checkLivenessFrame(session.token, payload);
+  };
+
   const uploadPhoto = async (base64: string, mimeType = 'image/jpeg'): Promise<string> => {
     if (!session) throw new Error('Not authenticated.');
     const res = await api.uploadImage(session.token, base64, mimeType);
@@ -542,6 +575,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await api.logout(session.token).catch(() => {});
     }
     await persistSession(null);
+    setDiscoverProfiles([]);
+    setConnections([]);
+    setConversations([]);
+    setStories([]);
+    setHangouts([]);
+    setBlockedUsers([]);
+  };
+
+  const deactivateAccount = async () => {
+    if (session) {
+      await api.deactivateAccount(session.token);
+    }
+    await persistSession(null);
+    setCurrentUser(CURRENT_USER_DEFAULT);
     setDiscoverProfiles([]);
     setConnections([]);
     setConversations([]);
@@ -623,6 +670,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     const connRes = await api.getConnections(session.token);
     setConnections([...connRes.likesReceived, ...connRes.matches]);
+  };
+
+  const unmatchUser = async (targetUserId: string) => {
+    if (!session) return;
+    await api.unmatchUser(session.token, targetUserId);
+    await syncWithSession(session, discoveryFilters);
   };
 
   const openOrCreateChatWithProfile = async (
@@ -844,8 +897,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateCurrentUser,
         setOnboardingStage,
         verifySelfie,
+        checkLivenessFrame,
         uploadPhoto,
         logout,
+        deactivateAccount,
         deleteAccount,
         likeProfile,
         passProfile,
@@ -853,6 +908,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateDiscoveryFilters,
         dismissMatchBanner,
         respondToLike,
+        unmatchUser,
         sendMessage,
         openOrCreateChatWithProfile,
         markConversationRead,

@@ -24,10 +24,15 @@ import {
   DiscoverSwipeDeckHandle,
 } from '../../components/DiscoverSwipeDeck';
 import { DiscoverTutorialOverlay } from '../../components/DiscoverTutorialOverlay';
+import { DistanceSlider } from '../../components/DistanceSlider';
+import {
+  LocationPickerModal,
+  SelectedLocation,
+} from '../../components/LocationPickerModal';
 import { VerifiedBadge } from '../../components/VerifiedBadge';
 import { secureStorage } from '../../services/secureStorage';
 import { useApp } from '../../store/AppContext';
-import { IntentOption, UserProfile } from '../../types/models';
+import { GenderPreference, IntentOption, UserProfile } from '../../types/models';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 import { useResponsive } from '../../utils/responsive';
 
@@ -42,6 +47,7 @@ export default function DiscoverScreen() {
     discoveryFilters,
     lastMatchBanner,
     refreshAll,
+    updateCurrentUser,
     likeProfile,
     passProfile,
     rewindLastPass,
@@ -52,8 +58,27 @@ export default function DiscoverScreen() {
 
   const { discoverCardHeight, isTablet, formMaxWidth } = useResponsive();
   const [filtersVisible, setFiltersVisible] = useState(false);
+  const [locationVisible, setLocationVisible] = useState(false);
   const [tutorialVisible, setTutorialVisible] = useState(false);
   const deckRef = useRef<DiscoverSwipeDeckHandle>(null);
+
+  const handleSelectLocation = async (loc: SelectedLocation) => {
+    try {
+      await updateCurrentUser({
+        city: loc.city,
+        ...(loc.neighborhood ? { neighborhood: loc.neighborhood } : {}),
+        ...(typeof loc.latitude === 'number' && typeof loc.longitude === 'number'
+          ? { latitude: loc.latitude, longitude: loc.longitude }
+          : {}),
+      });
+      await refreshAll();
+    } catch (err) {
+      Alert.alert(
+        'Location Update Failed',
+        err instanceof Error ? err.message : 'Unable to update your location right now.',
+      );
+    }
+  };
 
   const activeProfile = discoverProfiles[0];
 
@@ -103,13 +128,14 @@ export default function DiscoverScreen() {
         <BrandLogo size="sm" wordmarkSize={19} />
 
         <Pressable
-          onPress={() => setFiltersVisible(true)}
+          onPress={() => setLocationVisible(true)}
           style={styles.locationPill}
         >
           <Ionicons name="location" size={13} color={Colors.primary} />
           <Text style={styles.locationText} numberOfLines={1}>
             {currentUser.city} · {discoveryFilters.maxDistanceKm} km
           </Text>
+          <Ionicons name="chevron-down" size={12} color={Colors.textSecondary} />
         </Pressable>
 
         <View style={styles.topActions}>
@@ -130,12 +156,12 @@ export default function DiscoverScreen() {
 
       {!backendReachable && (
         <Pressable
-          onPress={() => router.push('/settings')}
+          onPress={refreshAll}
           style={styles.offlineBanner}
         >
-          <Ionicons name="cloud-offline-outline" size={16} color={Colors.error} />
+          <Ionicons name="refresh-circle-outline" size={16} color={Colors.error} />
           <Text style={styles.offlineText}>
-            Backend unreachable. Tap to configure server URL or retry.
+            Unable to refresh nearby people right now. Tap to retry.
           </Text>
         </Pressable>
       )}
@@ -244,16 +270,55 @@ export default function DiscoverScreen() {
               </Pressable>
             </View>
 
-            <Text style={styles.filterLabel}>
-              Max distance: {discoveryFilters.maxDistanceKm} km
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={styles.filterLabel}>Maximum distance</Text>
+              <Text style={[styles.filterLabel, { color: Colors.primary }]}>
+                {discoveryFilters.maxDistanceKm} km
+              </Text>
+            </View>
+            <DistanceSlider
+              value={discoveryFilters.maxDistanceKm}
+              min={1}
+              max={200}
+              onChange={(km) => updateDiscoveryFilters({ maxDistanceKm: km })}
+            />
+
+            <Text style={[styles.filterLabel, { marginTop: Spacing.md }]}>
+              Show me
             </Text>
             <View style={styles.chipsRow}>
-              {[5, 10, 15, 30, 50].map((km) => (
+              {(['Everyone', 'Women', 'Men', 'Non-binary'] as GenderPreference[]).map(
+                (pref) => (
+                  <SelectableChip
+                    key={pref}
+                    label={pref}
+                    selected={(discoveryFilters.genderPreference || 'Everyone') === pref}
+                    onPress={() => updateDiscoveryFilters({ genderPreference: pref })}
+                  />
+                ),
+              )}
+            </View>
+
+            <Text style={[styles.filterLabel, { marginTop: Spacing.md }]}>
+              Age range ({discoveryFilters.ageMin} – {discoveryFilters.ageMax})
+            </Text>
+            <View style={styles.chipsRow}>
+              {[
+                { label: '18–25', min: 18, max: 25 },
+                { label: '21–32', min: 21, max: 32 },
+                { label: '25–40', min: 25, max: 40 },
+                { label: '18–65', min: 18, max: 65 },
+              ].map((range) => (
                 <SelectableChip
-                  key={km}
-                  label={`${km} km`}
-                  selected={discoveryFilters.maxDistanceKm === km}
-                  onPress={() => updateDiscoveryFilters({ maxDistanceKm: km })}
+                  key={range.label}
+                  label={range.label}
+                  selected={
+                    discoveryFilters.ageMin === range.min &&
+                    discoveryFilters.ageMax === range.max
+                  }
+                  onPress={() =>
+                    updateDiscoveryFilters({ ageMin: range.min, ageMax: range.max })
+                  }
                 />
               ))}
             </View>
@@ -292,6 +357,13 @@ export default function DiscoverScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      <LocationPickerModal
+        visible={locationVisible}
+        currentCity={currentUser.city}
+        onClose={() => setLocationVisible(false)}
+        onSelect={(loc) => void handleSelectLocation(loc)}
+      />
 
       {/* Interactive Gesture Onboarding Tutorial */}
       <DiscoverTutorialOverlay

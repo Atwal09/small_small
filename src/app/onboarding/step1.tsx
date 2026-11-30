@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -12,151 +13,131 @@ import {
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as ImagePicker from 'expo-image-picker';
-import * as Location from 'expo-location';
 import { ScreenContainer } from '../../components/ScreenContainer';
 import { OnboardingHeader } from '../../components/OnboardingHeader';
-import { PrimaryButton, SelectableChip } from '../../components/Buttons';
+import {
+  PrimaryButton,
+  SecondaryButton,
+  SelectableChip,
+} from '../../components/Buttons';
+import { DatePickerModal } from '../../components/DatePickerModal';
+import {
+  LocationPickerModal,
+  SelectedLocation,
+} from '../../components/LocationPickerModal';
 import { useApp } from '../../store/AppContext';
 import { GenderOption } from '../../types/models';
-import { Colors, Layout, Radii, Spacing, Typography } from '../../theme/tokens';
+import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 import {
-  formatDobInput,
   INPUT_LIMITS,
-  sanitizeCity,
   sanitizeName,
   sanitizeUsername,
   validateDob,
 } from '../../utils/inputValidation';
 
-const SAMPLE_PHOTOS = [
-  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&q=80',
-  'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=800&q=80',
-  'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?w=800&q=80',
+const NON_BINARY_IDENTITIES = [
+  'Non-binary',
+  'Genderqueer',
+  'Genderfluid',
+  'Agender',
+  'Bigender',
+  'Trans Woman',
+  'Trans Man',
+  'Gay',
+  'Lesbian',
+  'Queer',
 ];
 
 export default function OnboardingStep1() {
-  const { session, currentUser, updateCurrentUser, uploadPhoto } = useApp();
+  const { session, currentUser, safetySettings, updateCurrentUser, uploadPhoto } =
+    useApp();
 
   const [photos, setPhotos] = useState<string[]>(currentUser.photos);
   const [firstName, setFirstName] = useState(currentUser.firstName);
   const [username, setUsername] = useState(currentUser.username);
   const [dob, setDob] = useState(currentUser.dateOfBirth);
-  const [city, setCity] = useState(currentUser.city);
+  const [city, setCity] = useState(currentUser.city === 'Chandigarh' && !currentUser.firstName ? '' : currentUser.city);
   const [neighborhood, setNeighborhood] = useState(currentUser.neighborhood ?? '');
   const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(
     typeof currentUser.latitude === 'number' && typeof currentUser.longitude === 'number'
       ? { latitude: currentUser.latitude, longitude: currentUser.longitude }
       : null,
   );
-  const [detectingLoc, setDetectingLoc] = useState(false);
   const [gender, setGender] = useState<GenderOption>(currentUser.gender);
+  const [genderIdentityLabel, setGenderIdentityLabel] = useState(
+    safetySettings.genderIdentityLabel || 'Non-binary',
+  );
+
+  const [dobModalVisible, setDobModalVisible] = useState(false);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
+  const [pendingAsset, setPendingAsset] = useState<{
+    slotIndex: number;
+    uri: string;
+    base64?: string | null;
+    mimeType?: string;
+  } | null>(null);
   const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const dobValidation = dob.length === 10 ? validateDob(dob) : null;
-
   const isGoogle = session?.provider === 'google';
+  const dobValidation = dob.length === 10 ? validateDob(dob) : null;
 
   const handlePickPhoto = async (slotIndex: number) => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
       Alert.alert(
-        'Photo Library Permission',
-        'Allow photo access in Settings to upload your photos, or add a sample photo to preview.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Use Sample Photo',
-            onPress: () => {
-              const next = [...photos];
-              next[slotIndex] = SAMPLE_PHOTOS[slotIndex % SAMPLE_PHOTOS.length];
-              setPhotos(next.filter(Boolean));
-            },
-          },
-        ],
+        'Photo Permission Required',
+        'Please allow photo library access in Settings to add your photos.',
       );
       return;
     }
 
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [4, 5],
-      quality: 0.7,
+      allowsEditing: false,
+      quality: 0.72,
       base64: true,
     });
 
     if (!result.canceled && result.assets[0]?.uri) {
       const asset = result.assets[0];
-      setUploadingSlot(slotIndex);
-      setError(null);
-      try {
-        const finalUrl = asset.base64
-          ? await uploadPhoto(asset.base64, asset.mimeType ?? 'image/jpeg')
-          : asset.uri;
-        const next = [...photos];
-        next[slotIndex] = finalUrl;
-        setPhotos(next.filter(Boolean));
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to upload photo.');
-      } finally {
-        setUploadingSlot(null);
-      }
+      setPendingAsset({
+        slotIndex,
+        uri: asset.uri,
+        base64: asset.base64,
+        mimeType: asset.mimeType ?? 'image/jpeg',
+      });
     }
   };
 
-  const handleDetectCity = async () => {
-    setDetectingLoc(true);
+  const handleConfirmPhotoDone = async () => {
+    if (!pendingAsset) return;
+    const { slotIndex, uri, base64, mimeType } = pendingAsset;
+    setPendingAsset(null);
+    setUploadingSlot(slotIndex);
     setError(null);
     try {
-      const perm = await Location.requestForegroundPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert(
-          'Location Permission Denied',
-          'Enable location permission or type your city manually below.',
-        );
-        return;
-      }
-
-      const pos =
-        (await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-        }).catch(() => null)) || (await Location.getLastKnownPositionAsync());
-
-      if (!pos) {
-        Alert.alert(
-          'Location Unavailable',
-          'Turn on GPS/Location on your device or enter your city below.',
-        );
-        return;
-      }
-
-      setCoords({
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-      });
-
-      const places = await Location.reverseGeocodeAsync({
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-      });
-      const place = places[0];
-      const detectedCity =
-        place?.city || place?.subregion || place?.region || city || 'Chandigarh';
-      const detectedArea = place?.district || place?.street || place?.name || '';
-      setCity(sanitizeCity(detectedCity));
-      if (detectedArea && detectedArea !== detectedCity) {
-        setNeighborhood(detectedArea.slice(0, 40));
-      }
-    } catch {
-      Alert.alert(
-        'Location Error',
-        'Could not fetch GPS coordinates. Enter your city manually.',
-      );
+      const finalUrl = base64
+        ? await uploadPhoto(base64, mimeType ?? 'image/jpeg')
+        : uri;
+      const next = [...photos];
+      next[slotIndex] = finalUrl;
+      setPhotos(next.filter(Boolean));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload photo.');
     } finally {
-      setDetectingLoc(false);
+      setUploadingSlot(null);
     }
+  };
+
+  const handleLocationSelected = (loc: SelectedLocation) => {
+    setCity(loc.city);
+    setNeighborhood(loc.neighborhood ?? '');
+    if (typeof loc.latitude === 'number' && typeof loc.longitude === 'number') {
+      setCoords({ latitude: loc.latitude, longitude: loc.longitude });
+    }
+    if (error) setError(null);
   };
 
   const handleContinue = async () => {
@@ -176,11 +157,11 @@ export default function OnboardingStep1() {
     }
     const dobCheck = validateDob(dob);
     if (!dobCheck.valid) {
-      setError(dobCheck.error ?? 'Please enter a valid date of birth (MM/DD/YYYY).');
+      setError('Please select your date of birth from the calendar (18+ required).');
       return;
     }
     if (city.trim().length < 2) {
-      setError('Please enter or detect your city.');
+      setError('Please select your city or detect location.');
       return;
     }
 
@@ -197,6 +178,14 @@ export default function OnboardingStep1() {
         ...(neighborhood ? { neighborhood } : {}),
         ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
         gender,
+        ...(gender === 'Non-binary'
+          ? {
+              safetySettings: {
+                ...safetySettings,
+                genderIdentityLabel,
+              },
+            }
+          : {}),
         onboardingStage: 2,
       });
       router.push('/onboarding/step2');
@@ -218,11 +207,11 @@ export default function OnboardingStep1() {
 
       {isGoogle && (
         <View style={styles.googleBanner}>
-          <Ionicons name="information-circle-outline" size={18} color={Colors.primary} />
+          <Ionicons name="logo-google" size={18} color={Colors.primary} />
           <View style={{ flex: 1 }}>
-            <Text style={styles.googleTitle}>Confirm your Google details</Text>
+            <Text style={styles.googleTitle}>Google details pre-filled</Text>
             <Text style={styles.googleBody}>
-              We pre-filled your name and photo from Google. Review and approve before publishing.
+              Your Google name and photo are ready. Add 1 more photo and review below.
             </Text>
           </View>
         </View>
@@ -245,7 +234,7 @@ export default function OnboardingStep1() {
             {photos[0] ? 'Profile photo' : 'Add a profile photo'}
           </Text>
           <Text style={styles.photoSub}>
-            Clear face photo works best. Tap a slot to upload.
+            Clear face photo works best. Tap any slot below.
           </Text>
         </View>
       </View>
@@ -276,14 +265,14 @@ export default function OnboardingStep1() {
       <View style={styles.minPhotosRow}>
         <Ionicons name="information-circle-outline" size={14} color={Colors.primary} />
         <Text style={styles.minPhotosText}>
-          Minimum 2 photos required to continue. ({photos.length}/2 added)
+          Minimum 2 photos required ({Math.min(photos.length, 2)}/2 added)
         </Text>
       </View>
 
       <View style={styles.fieldGroup}>
-        <View style={styles.cityLabelRow}>
+        <View style={styles.labelRow}>
           <Text style={styles.label}>First name</Text>
-          <Text style={styles.detectLink}>
+          <Text style={styles.charCount}>
             {firstName.length}/{INPUT_LIMITS.firstName}
           </Text>
         </View>
@@ -298,9 +287,9 @@ export default function OnboardingStep1() {
       </View>
 
       <View style={styles.fieldGroup}>
-        <View style={styles.cityLabelRow}>
+        <View style={styles.labelRow}>
           <Text style={styles.label}>Username</Text>
-          <Text style={styles.detectLink}>
+          <Text style={styles.charCount}>
             {username.length}/{INPUT_LIMITS.username}
           </Text>
         </View>
@@ -321,45 +310,39 @@ export default function OnboardingStep1() {
 
       <View style={styles.twoCol}>
         <View style={{ flex: 1 }}>
-          <View style={styles.cityLabelRow}>
+          <View style={styles.labelRow}>
             <Text style={styles.label}>Date of birth</Text>
             {dobValidation?.valid && dobValidation.age !== null ? (
-              <Text style={[styles.detectLink, { color: Colors.success }]}>
+              <Text style={[styles.charCount, { color: Colors.success }]}>
                 Age {dobValidation.age}
               </Text>
             ) : null}
           </View>
-          <View style={styles.iconInput}>
-            <TextInput
-              value={dob}
-              onChangeText={(t) => setDob(formatDobInput(t))}
-              placeholder="MM/DD/YYYY"
-              placeholderTextColor={Colors.textMuted}
-              keyboardType="number-pad"
-              maxLength={INPUT_LIMITS.dob}
-              style={styles.iconInner}
-            />
-            <Ionicons name="calendar-outline" size={16} color={Colors.textSecondary} />
-          </View>
+          <Pressable
+            onPress={() => setDobModalVisible(true)}
+            style={styles.iconInput}
+          >
+            <Text style={[styles.iconInnerText, !dob && { color: Colors.textMuted }]}>
+              {dob || 'Select date'}
+            </Text>
+            <Ionicons name="calendar-outline" size={16} color={Colors.primary} />
+          </Pressable>
         </View>
 
         <View style={{ flex: 1 }}>
-          <View style={styles.cityLabelRow}>
-            <Text style={styles.label}>Location</Text>
-            <Pressable onPress={handleDetectCity} disabled={detectingLoc}>
-              <Text style={styles.detectLink}>
-                {detectingLoc ? 'Locating...' : coords ? 'GPS ✓ Update' : 'Detect GPS'}
-              </Text>
-            </Pressable>
-          </View>
-          <TextInput
-            value={city}
-            onChangeText={(t) => setCity(sanitizeCity(t))}
-            placeholder="Your city"
-            placeholderTextColor={Colors.textMuted}
-            maxLength={INPUT_LIMITS.city}
-            style={styles.input}
-          />
+          <Text style={styles.label}>Location</Text>
+          <Pressable
+            onPress={() => setLocationModalVisible(true)}
+            style={styles.iconInput}
+          >
+            <Text
+              numberOfLines={1}
+              style={[styles.iconInnerText, !city && { color: Colors.textMuted }]}
+            >
+              {city || 'Choose city'}
+            </Text>
+            <Ionicons name="location-outline" size={16} color={Colors.primary} />
+          </Pressable>
         </View>
       </View>
 
@@ -375,6 +358,24 @@ export default function OnboardingStep1() {
             />
           ))}
         </View>
+
+        {gender === 'Non-binary' ? (
+          <View style={styles.nonBinaryBox}>
+            <Text style={styles.nonBinaryPrompt}>
+              Didn’t find a match above? Select how you identify:
+            </Text>
+            <View style={styles.genderRow}>
+              {NON_BINARY_IDENTITIES.map((opt) => (
+                <SelectableChip
+                  key={opt}
+                  label={opt}
+                  selected={genderIdentityLabel === opt}
+                  onPress={() => setGenderIdentityLabel(opt)}
+                />
+              ))}
+            </View>
+          </View>
+        ) : null}
       </View>
 
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
@@ -386,6 +387,68 @@ export default function OnboardingStep1() {
         disabled={uploadingSlot !== null}
         style={{ marginTop: Spacing.md, marginBottom: Spacing.xl }}
       />
+
+      <DatePickerModal
+        visible={dobModalVisible}
+        mode="dob"
+        initialValue={dob}
+        onClose={() => setDobModalVisible(false)}
+        onSelect={(formatted) => {
+          setDob(formatted);
+          if (error) setError(null);
+        }}
+      />
+
+      <LocationPickerModal
+        visible={locationModalVisible}
+        currentCity={city}
+        onClose={() => setLocationModalVisible(false)}
+        onSelect={handleLocationSelected}
+      />
+
+      {/* Clean Photo Confirmation Sheet with "Done" instead of "Crop" */}
+      <Modal
+        visible={Boolean(pendingAsset)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPendingAsset(null)}
+      >
+        <View style={styles.previewBackdrop}>
+          <View style={styles.previewCard}>
+            <View style={styles.previewHeader}>
+              <Text style={styles.previewTitle}>Preview Photo</Text>
+              <Pressable onPress={() => void handleConfirmPhotoDone()}>
+                <Text style={styles.doneLink}>Done</Text>
+              </Pressable>
+            </View>
+            {pendingAsset ? (
+              <Image
+                source={{ uri: pendingAsset.uri }}
+                style={styles.previewImage}
+                resizeMode="cover"
+              />
+            ) : null}
+            <View style={styles.previewActions}>
+              <SecondaryButton
+                title="Choose Another"
+                onPress={() => {
+                  const slot = pendingAsset?.slotIndex ?? 0;
+                  setPendingAsset(null);
+                  void handlePickPhoto(slot);
+                }}
+                compact
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                title="Done"
+                onPress={() => void handleConfirmPhotoDone()}
+                compact
+                style={{ flex: 1 }}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScreenContainer>
   );
 }
@@ -498,10 +561,20 @@ const styles = StyleSheet.create({
   fieldGroup: {
     marginBottom: Spacing.md,
   },
+  labelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: Spacing.xs,
+  },
   label: {
     ...Typography.label,
     color: Colors.textPrimary,
     marginBottom: Spacing.xs,
+  },
+  charCount: {
+    ...Typography.caption,
+    color: Colors.textMuted,
   },
   input: {
     minHeight: Layout.minTouchTarget,
@@ -548,30 +621,70 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 6,
   },
-  iconInner: {
+  iconInnerText: {
     flex: 1,
     ...Typography.body,
     color: Colors.textPrimary,
-  },
-  cityLabelRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  detectLink: {
-    ...Typography.captionBold,
-    color: Colors.primary,
-    marginBottom: Spacing.xs,
   },
   genderRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: Spacing.xs,
   },
+  nonBinaryBox: {
+    marginTop: Spacing.sm,
+    backgroundColor: Colors.surface,
+    borderRadius: Radii.md,
+    padding: Spacing.md,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  nonBinaryPrompt: {
+    ...Typography.captionBold,
+    color: Colors.textSecondary,
+    marginBottom: Spacing.xs,
+  },
   errorText: {
     ...Typography.captionBold,
     color: Colors.error,
     marginBottom: Spacing.xs,
+  },
+  previewBackdrop: {
+    flex: 1,
+    backgroundColor: Colors.overlay,
+    justifyContent: 'center',
+    padding: Spacing.lg,
+  },
+  previewCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: Radii.xl,
+    padding: Spacing.lg,
+    gap: Spacing.md,
+    ...Shadows.elevated,
+  },
+  previewHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  previewTitle: {
+    ...Typography.h3,
+    color: Colors.textPrimary,
+  },
+  doneLink: {
+    ...Typography.bodyMedium,
+    color: Colors.primary,
+  },
+  previewImage: {
+    width: '100%',
+    height: 300,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.surfaceTinted,
+  },
+  previewActions: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
   },
 });

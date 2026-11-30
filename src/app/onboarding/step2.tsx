@@ -5,27 +5,42 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { ScreenContainer } from '../../components/ScreenContainer';
 import { OnboardingHeader } from '../../components/OnboardingHeader';
 import { PrimaryButton, SelectableChip } from '../../components/Buttons';
+import { HeightPickerModal } from '../../components/WheelPickerModal';
 import { useApp } from '../../store/AppContext';
 import {
   DIETARY_OPTIONS,
   INTEREST_OPTIONS_MORE,
   INTEREST_OPTIONS_PRIMARY,
 } from '../../services/mockData';
-import { IntentOption } from '../../types/models';
+import { GenderPreference, IntentOption } from '../../types/models';
 import { Colors, Layout, Radii, Spacing, Typography } from '../../theme/tokens';
 import { INPUT_LIMITS, sanitizeLimitedText } from '../../utils/inputValidation';
 
-export default function OnboardingStep2() {
-  const { currentUser, updateCurrentUser, setOnboardingStage } = useApp();
+const GENDER_PREF_OPTIONS: { label: string; value: GenderPreference }[] = [
+  { label: 'Female', value: 'Women' },
+  { label: 'Male', value: 'Men' },
+  { label: 'Non-binary', value: 'Non-binary' },
+  { label: 'Everyone', value: 'Everyone' },
+];
 
-  const [bio, setBio] = useState(currentUser.bio);
-  const [openTo, setOpenTo] = useState<IntentOption[]>(currentUser.openTo);
-  const [interests, setInterests] = useState<string[]>(currentUser.interests);
-  const [showMoreInterests, setShowMoreInterests] = useState(true);
+export default function OnboardingStep2() {
+  const { currentUser, safetySettings, updateCurrentUser, setOnboardingStage } =
+    useApp();
+
+  const [bio, setBio] = useState(currentUser.bio || '');
+  const [openTo, setOpenTo] = useState<IntentOption[]>(currentUser.openTo || []);
+  const [genderPreference, setGenderPreference] = useState<GenderPreference | ''>(
+    safetySettings.genderPreference && safetySettings.genderPreference !== 'Everyone'
+      ? safetySettings.genderPreference
+      : '',
+  );
+  const [interests, setInterests] = useState<string[]>(currentUser.interests || []);
+  const [showMoreInterests, setShowMoreInterests] = useState(false);
   const [profession, setProfession] = useState(currentUser.profession ?? '');
   const [education, setEducation] = useState(currentUser.education ?? '');
   const [height, setHeight] = useState(currentUser.height ?? '');
-  const [dietary, setDietary] = useState(currentUser.dietary ?? 'Vegetarian');
+  const [heightModalVisible, setHeightModalVisible] = useState(false);
+  const [dietary, setDietary] = useState(currentUser.dietary ?? '');
   const [dietaryOpen, setDietaryOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -54,7 +69,15 @@ export default function OnboardingStep2() {
           profession: profession.trim() || undefined,
           education: education.trim() || undefined,
           height: height.trim() || undefined,
-          dietary,
+          dietary: dietary || undefined,
+          ...(genderPreference
+            ? {
+                safetySettings: {
+                  ...safetySettings,
+                  genderPreference,
+                },
+              }
+            : {}),
           onboardingStage: 3,
         });
       } else {
@@ -82,7 +105,7 @@ export default function OnboardingStep2() {
 
       <Text style={styles.title}>Your vibe & plans</Text>
       <Text style={styles.subtitle}>
-        Everything below is optional—share what helps spark better plans.
+        Share only what you want—nothing is pre-selected for you.
       </Text>
 
       <View style={styles.sectionHeader}>
@@ -94,7 +117,7 @@ export default function OnboardingStep2() {
       <TextInput
         value={bio}
         onChangeText={(t) => setBio(sanitizeLimitedText(t, INPUT_LIMITS.bio))}
-        placeholder="Architect by day, filter coffee hunter by morning. Always up for sunset walks..."
+        placeholder="Share a little about yourself and your weekend plans..."
         placeholderTextColor={Colors.textMuted}
         multiline
         numberOfLines={3}
@@ -111,6 +134,22 @@ export default function OnboardingStep2() {
             label={item}
             selected={openTo.includes(item)}
             onPress={() => toggleIntent(item)}
+          />
+        ))}
+      </View>
+
+      <Text style={[styles.label, { marginTop: Spacing.md }]}>
+        Looking for a match
+      </Text>
+      <View style={styles.chipsWrap}>
+        {GENDER_PREF_OPTIONS.map((opt) => (
+          <SelectableChip
+            key={opt.value}
+            label={opt.label}
+            selected={genderPreference === opt.value}
+            onPress={() =>
+              setGenderPreference((prev) => (prev === opt.value ? '' : opt.value))
+            }
           />
         ))}
       </View>
@@ -134,7 +173,9 @@ export default function OnboardingStep2() {
         onPress={() => setShowMoreInterests((v) => !v)}
         style={styles.morePill}
       >
-        <Text style={styles.moreText}>More</Text>
+        <Text style={styles.moreText}>
+          {showMoreInterests ? 'Hide more' : 'More interests'}
+        </Text>
         <Ionicons
           name={showMoreInterests ? 'chevron-up' : 'chevron-down'}
           size={14}
@@ -160,8 +201,10 @@ export default function OnboardingStep2() {
           <Text style={styles.label}>Profession (Opt.)</Text>
           <TextInput
             value={profession}
-            onChangeText={(t) => setProfession(sanitizeLimitedText(t, INPUT_LIMITS.profession))}
-            placeholder="UX Designer"
+            onChangeText={(t) =>
+              setProfession(sanitizeLimitedText(t, INPUT_LIMITS.profession))
+            }
+            placeholder="e.g. Designer"
             placeholderTextColor={Colors.textMuted}
             maxLength={INPUT_LIMITS.profession}
             style={styles.input}
@@ -171,8 +214,10 @@ export default function OnboardingStep2() {
           <Text style={styles.label}>Education (Opt.)</Text>
           <TextInput
             value={education}
-            onChangeText={(t) => setEducation(sanitizeLimitedText(t, INPUT_LIMITS.education))}
-            placeholder="PU Chandigarh"
+            onChangeText={(t) =>
+              setEducation(sanitizeLimitedText(t, INPUT_LIMITS.education))
+            }
+            placeholder="e.g. University"
             placeholderTextColor={Colors.textMuted}
             maxLength={INPUT_LIMITS.education}
             style={styles.input}
@@ -183,23 +228,31 @@ export default function OnboardingStep2() {
       <View style={styles.twoCol}>
         <View style={{ flex: 1 }}>
           <Text style={styles.label}>Height (Opt.)</Text>
-          <TextInput
-            value={height}
-            onChangeText={(t) => setHeight(sanitizeLimitedText(t, INPUT_LIMITS.height))}
-            placeholder={"5' 6\""}
-            placeholderTextColor={Colors.textMuted}
-            maxLength={INPUT_LIMITS.height}
-            style={styles.input}
-          />
+          <Pressable
+            onPress={() => setHeightModalVisible(true)}
+            style={styles.dropdown}
+          >
+            <Text
+              style={[styles.dropdownText, !height && { color: Colors.textMuted }]}
+              numberOfLines={1}
+            >
+              {height || 'Select ft & in'}
+            </Text>
+            <Ionicons name="resize-outline" size={16} color={Colors.primary} />
+          </Pressable>
         </View>
+
         <View style={{ flex: 1 }}>
           <Text style={styles.label}>Dietary (Opt.)</Text>
           <Pressable
             onPress={() => setDietaryOpen((v) => !v)}
             style={styles.dropdown}
           >
-            <Text style={styles.dropdownText} numberOfLines={1}>
-              {dietary}
+            <Text
+              style={[styles.dropdownText, !dietary && { color: Colors.textMuted }]}
+              numberOfLines={1}
+            >
+              {dietary || 'Select'}
             </Text>
             <Ionicons name="chevron-down" size={16} color={Colors.textSecondary} />
           </Pressable>
@@ -227,6 +280,13 @@ export default function OnboardingStep2() {
         onPress={() => goToStep3(true)}
         loading={saving}
         style={{ marginTop: Spacing.lg, marginBottom: Spacing.xl }}
+      />
+
+      <HeightPickerModal
+        visible={heightModalVisible}
+        initialValue={height}
+        onClose={() => setHeightModalVisible(false)}
+        onSelect={setHeight}
       />
     </ScreenContainer>
   );
@@ -332,6 +392,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: Spacing.xs,
-    marginTop: Spacing.xs,
+    marginBottom: Spacing.sm,
   },
 });

@@ -24,6 +24,7 @@ export default function ConnectionsScreen() {
     connections,
     refreshAll,
     respondToLike,
+    unmatchUser,
     openOrCreateChatWithProfile,
   } = useApp();
   const { connectionsColumns } = useResponsive();
@@ -42,6 +43,30 @@ export default function ConnectionsScreen() {
         err instanceof Error ? err.message : 'Unable to update connection.',
       );
     }
+  };
+
+  const handleUnmatch = (targetUserId: string, name: string) => {
+    Alert.alert(
+      `Unmatch ${name}?`,
+      'This removes them from your Matches and disables mutual chat.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Unmatch',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await unmatchUser(targetUserId);
+            } catch (err) {
+              Alert.alert(
+                'Action Failed',
+                err instanceof Error ? err.message : 'Unable to unmatch right now.',
+              );
+            }
+          },
+        },
+      ],
+    );
   };
 
   const renderItem = ({ item }: { item: ConnectionItem }) => (
@@ -90,18 +115,27 @@ export default function ConnectionsScreen() {
             </Pressable>
           </View>
         ) : (
-          <Pressable
-            onPress={async () => {
-              const convId = await openOrCreateChatWithProfile(item.profile, true);
-              if (convId) {
-                router.push({ pathname: '/chat/[id]', params: { id: convId } });
-              }
-            }}
-            style={styles.chatButton}
-          >
-            <Ionicons name="chatbubble-outline" size={14} color={Colors.primary} />
-            <Text style={styles.chatButtonText}>Message</Text>
-          </Pressable>
+          <View style={styles.actionRow}>
+            <Pressable
+              onPress={async () => {
+                const convId = await openOrCreateChatWithProfile(item.profile, true);
+                if (convId) {
+                  router.push({ pathname: '/chat/[id]', params: { id: convId } });
+                }
+              }}
+              style={[styles.chatButton, { flex: 1 }]}
+            >
+              <Ionicons name="chatbubble-outline" size={14} color={Colors.primary} />
+              <Text style={styles.chatButtonText}>Message</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => handleUnmatch(item.profile.id, item.profile.firstName)}
+              style={[styles.miniAction, styles.passAction, { flex: 0, width: 36 }]}
+              accessibilityLabel={`Unmatch ${item.profile.firstName}`}
+            >
+              <Ionicons name="person-remove-outline" size={15} color={Colors.textSecondary} />
+            </Pressable>
+          </View>
         )}
       </View>
     </Pressable>

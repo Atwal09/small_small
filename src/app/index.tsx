@@ -56,8 +56,6 @@ export default function SplashScreen() {
     outputRange: ['8%', '100%'],
   });
 
-  const pct = Math.round(bootProgress * 100);
-
   return (
     <ScreenContainer>
       <View style={styles.center}>
@@ -74,9 +72,7 @@ export default function SplashScreen() {
             style={[styles.progressActive, { width: widthInterpolated }]}
           />
         </View>
-        <Text style={styles.statusText}>
-          {bootStatus} · {pct}%
-        </Text>
+        <Text style={styles.statusText}>{bootStatus}</Text>
       </View>
     </ScreenContainer>
   );

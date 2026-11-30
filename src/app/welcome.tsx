@@ -67,14 +67,14 @@ export default function WelcomeScreen() {
         By continuing, you agree to Affordating’s{' '}
         <Text
           style={styles.legalLink}
-          onPress={() => Linking.openURL('https://affordating.app/terms')}
+          onPress={() => Linking.openURL('https://affordating.workforme.space/terms')}
         >
           Terms
         </Text>{' '}
         &{' '}
         <Text
           style={styles.legalLink}
-          onPress={() => Linking.openURL('https://affordating.app/privacy')}
+          onPress={() => Linking.openURL('https://affordating.workforme.space/privacy')}
         >
           Privacy Policy
         </Text>

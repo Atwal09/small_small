@@ -56,6 +56,24 @@ router.post(
           error: `${target.firstName || 'This user'} is only accepting messages from mutual matches.`,
         });
       }
+      if (!isMutualMatch && target.safetySettings?.openChatWho === 'verified' && !req.user.isVerified) {
+        return res.status(403).json({
+          error: `${target.firstName || 'This user'} only accepts Open Chat notes from verified profiles.`,
+        });
+      }
+      if (!isMutualMatch && target.safetySettings?.openChatWho === 'hangouts') {
+        const hangouts = await store.getHangouts();
+        const sharesHangout = hangouts.some(
+          (h) =>
+            (h.hostId === meId || (h.interestedUserIds || []).includes(meId)) &&
+            (h.hostId === targetUserId || (h.interestedUserIds || []).includes(targetUserId)),
+        );
+        if (!sharesHangout) {
+          return res.status(403).json({
+            error: `${target.firstName || 'This user'} only accepts Open Chat notes from people in shared Hangouts.`,
+          });
+        }
+      }
 
       conv = await store.createConversation({
         id: `conv_${crypto.randomUUID().slice(0, 8)}`,
@@ -101,11 +119,19 @@ router.post(
     }
 
     const sentByMe = (conv.freeMessagesSentBy && conv.freeMessagesSentBy[meId]) || 0;
-    if (!conv.isMutualMatch && sentByMe >= FREE_MESSAGES_PER_CONVERSATION_LIMIT) {
-      return res.status(403).json({
-        error: `You have used all ${FREE_MESSAGES_PER_CONVERSATION_LIMIT} free messages in this conversation. Match mutually or upgrade to Affordating+ to continue.`,
-        code: 'FREE_MESSAGE_LIMIT_REACHED',
-      });
+    if (!conv.isMutualMatch) {
+      if (/https?:\/\/|www\.|data:image\/|\b[a-z0-9-]+\.(com|in|net|org|io|space|co)\b/i.test(text)) {
+        return res.status(400).json({
+          error: 'Links and photos are not allowed in Open Chat before matching.',
+          code: 'OPEN_CHAT_LINKS_FORBIDDEN',
+        });
+      }
+      if (sentByMe >= FREE_MESSAGES_PER_CONVERSATION_LIMIT) {
+        return res.status(403).json({
+          error: `You have used all ${FREE_MESSAGES_PER_CONVERSATION_LIMIT} free messages in this conversation. Match mutually or upgrade to Affordating+ to continue.`,
+          code: 'FREE_MESSAGE_LIMIT_REACHED',
+        });
+      }
     }
 
     const now = Date.now();

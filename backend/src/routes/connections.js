@@ -89,4 +89,15 @@ router.post(
   }),
 );
 
+router.post(
+  '/:userId/unmatch',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { userId } = req.params;
+    const store = getStore();
+    await store.removeMatch(req.user.id, userId);
+    res.json({ ok: true });
+  }),
+);
+
 module.exports = router;

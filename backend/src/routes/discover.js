@@ -75,13 +75,16 @@ router.get(
   asyncHandler(async (req, res) => {
     const store = getStore();
     const meId = req.user.id;
-    const maxDistanceKm = Number(req.query.maxDistanceKm || 100);
+    const maxDistanceKm = Math.max(1, Math.min(200, Number(req.query.maxDistanceKm || 100)));
     const ageMin = Number(req.query.ageMin || 18);
     const ageMax = Number(req.query.ageMax || 99);
     const intent = String(req.query.intent || 'All');
+    const genderPref = String(
+      req.query.genderPreference || req.user.safetySettings?.genderPreference || 'Everyone',
+    );
     const verifiedOnly = req.query.verifiedOnly === 'true';
 
-    const cacheKey = `discover:${meId}:${maxDistanceKm}:${ageMin}:${ageMax}:${intent}:${verifiedOnly}`;
+    const cacheKey = `discover:${meId}:${maxDistanceKm}:${ageMin}:${ageMax}:${intent}:${genderPref}:${verifiedOnly}`;
     const cached = await cacheGetJson(cacheKey);
     const canRewind = await store.hasAnyPass(meId);
     if (cached) {
@@ -104,10 +107,16 @@ router.get(
     const matchedIds = new Set(
       myMatches.flatMap((m) => m.userIds).filter((id) => id !== meId),
     );
+    const myInterests = new Set((req.user.interests || []).map((i) => i.toLowerCase()));
+    const myIntents = new Set(req.user.openTo || []);
 
-    const profiles = [];
+    const scored = [];
     for (const u of nearbyUsers) {
       if (u.id === meId) continue;
+      if (u.safetySettings?.paused) continue;
+      if (u.safetySettings?.accountStatus === 'suspended' || u.safetySettings?.accountStatus === 'deactivated') {
+        continue;
+      }
       if (likedIds.has(u.id) || passedIds.has(u.id) || matchedIds.has(u.id)) {
         continue;
       }
@@ -115,8 +124,33 @@ router.get(
       if ((u.age ?? 25) < ageMin || (u.age ?? 25) > ageMax) continue;
       if (verifiedOnly && !u.isVerified) continue;
       if (intent !== 'All' && !(u.openTo || []).includes(intent)) continue;
-      profiles.push(toPublicUser(u, meId, req));
+
+      if (genderPref !== 'Everyone') {
+        const g = (u.gender || '').toLowerCase();
+        if (genderPref === 'Women' && g !== 'woman') continue;
+        if (genderPref === 'Men' && g !== 'man') continue;
+        if (genderPref === 'Non-binary' && g === 'woman') continue;
+        if (genderPref === 'Non-binary' && g === 'man') continue;
+      }
+
+      const pub = toPublicUser(u, meId, req);
+      const sharedInterests = (u.interests || []).filter((i) =>
+        myInterests.has(i.toLowerCase()),
+      ).length;
+      const sharedIntents = (u.openTo || []).filter((i) => myIntents.has(i)).length;
+      const dist = typeof pub.distanceKm === 'number' ? pub.distanceKm : 10;
+      const score =
+        sharedInterests * 15 +
+        sharedIntents * 10 +
+        (u.isVerified ? 8 : 0) +
+        (u.isOnline ? 6 : 0) +
+        Math.max(0, 30 - dist);
+
+      scored.push({ pub, score });
     }
+
+    scored.sort((a, b) => b.score - a.score);
+    const profiles = scored.map((s) => s.pub);
 
     await cacheSetJson(cacheKey, profiles, 15);
     res.json({ profiles, canRewind });

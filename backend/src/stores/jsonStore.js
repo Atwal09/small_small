@@ -213,6 +213,26 @@ class JsonStore {
     );
   }
 
+  async removeMatch(userAId, userBId) {
+    const db = this._load();
+    db.matches = db.matches.filter(
+      (m) => !(m.userIds.includes(userAId) && m.userIds.includes(userBId)),
+    );
+    db.likes = db.likes.filter(
+      (l) =>
+        !(
+          (l.fromUserId === userAId && l.toUserId === userBId) ||
+          (l.fromUserId === userBId && l.toUserId === userAId)
+        ),
+    );
+    db.conversations = db.conversations.map((c) =>
+      c.participantIds.includes(userAId) && c.participantIds.includes(userBId)
+        ? { ...c, isMutualMatch: false }
+        : c,
+    );
+    this._save();
+  }
+
   async createMatch(id, userAId, userBId) {
     const db = this._load();
     if (await this.hasMatch(userAId, userBId)) return;

@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import {
   Alert,
+  Linking,
   Pressable,
   StyleSheet,
   Switch,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { router } from 'expo-router';
@@ -15,40 +15,62 @@ import {
   IconCircleButton,
   PrimaryButton,
   SecondaryButton,
+  SelectableChip,
 } from '../components/Buttons';
+import { DistanceSlider } from '../components/DistanceSlider';
+import {
+  LocationPickerModal,
+  SelectedLocation,
+} from '../components/LocationPickerModal';
 import { useApp } from '../store/AppContext';
-import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
+import { GenderPreference } from '../types/models';
+import { Colors, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
+
+const STORY_EXPIRY_OPTIONS: { label: string; value: 6 | 12 | 24 | 48 }[] = [
+  { label: '6 hrs', value: 6 },
+  { label: '12 hrs', value: 12 },
+  { label: '24 hrs', value: 24 },
+  { label: '48 hrs', value: 48 },
+];
+
+const OPEN_CHAT_WHO: { label: string; value: 'everyone' | 'verified' | 'hangouts' }[] = [
+  { label: 'Everyone nearby', value: 'everyone' },
+  { label: 'Verified only', value: 'verified' },
+  { label: 'Hangout members', value: 'hangouts' },
+];
 
 export default function SettingsScreen() {
   const {
     session,
     currentUser,
-    apiBaseUrl,
-    backendReachable,
+    discoveryFilters,
     safetySettings,
     blockedUsers,
-    setApiBaseUrl,
+    updateCurrentUser,
+    updateDiscoveryFilters,
     updateSafetySettings,
     unblockUser,
     logout,
+    deactivateAccount,
     deleteAccount,
   } = useApp();
 
-  const [serverDraft, setServerDraft] = useState(apiBaseUrl);
-  const [testingServer, setTestingServer] = useState(false);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
 
-  const handleSaveServer = async () => {
-    setTestingServer(true);
+  const handleSelectLocation = async (loc: SelectedLocation) => {
     try {
-      const ok = await setApiBaseUrl(serverDraft);
+      await updateCurrentUser({
+        city: loc.city,
+        ...(loc.neighborhood ? { neighborhood: loc.neighborhood } : {}),
+        ...(typeof loc.latitude === 'number' && typeof loc.longitude === 'number'
+          ? { latitude: loc.latitude, longitude: loc.longitude }
+          : {}),
+      });
+    } catch (err) {
       Alert.alert(
-        ok ? 'Backend Connected' : 'Server Unreachable',
-        ok
-          ? `Connected to ${serverDraft}`
-          : `Could not reach ${serverDraft}. Make sure the Node.js server is running and reachable from this device.`,
+        'Location Update Failed',
+        err instanceof Error ? err.message : 'Unable to update location.',
       );
-    } finally {
-      setTestingServer(false);
     }
   };
 
@@ -64,6 +86,24 @@ export default function SettingsScreen() {
         },
       },
     ]);
+  };
+
+  const handleDeactivate = () => {
+    Alert.alert(
+      'Deactivate Account',
+      'Your profile will be hidden from Discover and Explore. Sign back in anytime to recover your account.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Deactivate',
+          style: 'destructive',
+          onPress: async () => {
+            await deactivateAccount();
+            router.replace('/welcome');
+          },
+        },
+      ],
+    );
   };
 
   const handleDeleteAccount = () => {
@@ -84,6 +124,14 @@ export default function SettingsScreen() {
     );
   };
 
+  const notifPrefs = safetySettings.notificationPrefs || {
+    matches: true,
+    likes: true,
+    messages: true,
+    hangouts: true,
+    blindDate: true,
+  };
+
   return (
     <ScreenContainer scroll edges={['top', 'bottom']} constrainFormWidth>
       <View style={styles.topBar}>
@@ -97,11 +145,12 @@ export default function SettingsScreen() {
         <View style={{ width: 40 }} />
       </View>
 
+      {/* Account & Trust */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>Account</Text>
+        <Text style={styles.sectionTitle}>Account & Verification</Text>
         <View style={styles.infoRow}>
-          <Text style={styles.label}>Signed in via</Text>
-          <Text style={styles.value}>
+          <Text style={styles.label}>Account</Text>
+          <Text style={styles.value} numberOfLines={1}>
             {session?.contactLabel ?? currentUser.username}
           </Text>
         </View>
@@ -119,13 +168,136 @@ export default function SettingsScreen() {
         {!currentUser.isVerified && (
           <Pressable
             onPress={() => router.push('/onboarding/step3')}
-            style={styles.verifyLinkRow}
+            style={styles.linkRow}
           >
-            <Text style={styles.verifyLink}>Complete selfie verification →</Text>
+            <Text style={styles.linkText}>Complete selfie verification →</Text>
           </Pressable>
         )}
       </View>
 
+      {/* Discovery & Location Preferences */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>Location & Discovery</Text>
+
+        <Pressable
+          onPress={() => setLocationModalVisible(true)}
+          style={styles.locationRow}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={styles.toggleTitle}>Active City</Text>
+            <Text style={styles.toggleSub}>
+              {currentUser.city}
+              {currentUser.neighborhood ? `, ${currentUser.neighborhood}` : ''}
+            </Text>
+          </View>
+          <Text style={styles.linkText}>Change</Text>
+        </Pressable>
+
+        <View style={styles.sliderHeader}>
+          <Text style={styles.toggleTitle}>Maximum Distance</Text>
+          <Text style={styles.linkText}>{discoveryFilters.maxDistanceKm} km</Text>
+        </View>
+        <DistanceSlider
+          value={discoveryFilters.maxDistanceKm}
+          min={1}
+          max={200}
+          onChange={(km) => updateDiscoveryFilters({ maxDistanceKm: km })}
+        />
+
+        <Text style={[styles.toggleTitle, { marginTop: Spacing.md, marginBottom: Spacing.xs }]}>
+          Show Me
+        </Text>
+        <View style={styles.chipsWrap}>
+          {(['Everyone', 'Women', 'Men', 'Non-binary'] as GenderPreference[]).map((pref) => (
+            <SelectableChip
+              key={pref}
+              label={pref}
+              selected={(safetySettings.genderPreference || 'Everyone') === pref}
+              onPress={() => {
+                void updateSafetySettings({ genderPreference: pref });
+                updateDiscoveryFilters({ genderPreference: pref });
+              }}
+            />
+          ))}
+        </View>
+
+        <View style={[styles.toggleRow, { marginTop: Spacing.md }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.toggleTitle}>Pause Discovery</Text>
+            <Text style={styles.toggleSub}>
+              Hide your card temporarily while keeping active chats.
+            </Text>
+          </View>
+          <Switch
+            value={Boolean(safetySettings.paused)}
+            onValueChange={(v) => updateSafetySettings({ paused: v })}
+            trackColor={{ true: Colors.primary, false: Colors.border }}
+          />
+        </View>
+      </View>
+
+      {/* Open Chat & Story Preferences */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>Open Chat & Stories</Text>
+
+        <View style={styles.toggleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.toggleTitle}>Allow Open Chat requests</Text>
+            <Text style={styles.toggleSub}>
+              Receive intro notes before matching (no links or photos allowed).
+            </Text>
+          </View>
+          <Switch
+            value={safetySettings.allowOpenChatNotes}
+            onValueChange={(v) => updateSafetySettings({ allowOpenChatNotes: v })}
+            trackColor={{ true: Colors.primary, false: Colors.border }}
+          />
+        </View>
+
+        <Text style={[styles.toggleTitle, { marginTop: Spacing.xs, marginBottom: Spacing.xs }]}>
+          Who can send Open Chat requests
+        </Text>
+        <View style={styles.chipsWrap}>
+          {OPEN_CHAT_WHO.map((opt) => (
+            <SelectableChip
+              key={opt.value}
+              label={opt.label}
+              selected={(safetySettings.openChatWho || 'everyone') === opt.value}
+              onPress={() => updateSafetySettings({ openChatWho: opt.value })}
+            />
+          ))}
+        </View>
+
+        <Text style={[styles.toggleTitle, { marginTop: Spacing.md, marginBottom: Spacing.xs }]}>
+          My Stories expire after
+        </Text>
+        <View style={styles.chipsWrap}>
+          {STORY_EXPIRY_OPTIONS.map((opt) => (
+            <SelectableChip
+              key={opt.value}
+              label={opt.label}
+              selected={(safetySettings.storyExpiryHours || 24) === opt.value}
+              onPress={() => updateSafetySettings({ storyExpiryHours: opt.value })}
+            />
+          ))}
+        </View>
+
+        <View style={[styles.toggleRow, { marginTop: Spacing.md }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.toggleTitle}>Join Blind Date Lounge</Text>
+            <Text style={styles.toggleSub}>
+              Allow mystery interest-first matching in Explore.
+            </Text>
+          </View>
+          <Switch
+            value={safetySettings.blindDateOptIn !== false}
+            onValueChange={(v) => updateSafetySettings({ blindDateOptIn: v })}
+            trackColor={{ true: Colors.primary, false: Colors.border }}
+          />
+        </View>
+      </View>
+
+      {/* Privacy & Safety */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Privacy & Safety</Text>
 
@@ -159,14 +331,14 @@ export default function SettingsScreen() {
 
         <View style={styles.toggleRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.toggleTitle}>Allow Open Chat notes</Text>
+            <Text style={styles.toggleTitle}>Read receipts</Text>
             <Text style={styles.toggleSub}>
-              Receive up to 7-message Open Chat requests from nearby users.
+              Show when matched messages have been read.
             </Text>
           </View>
           <Switch
-            value={safetySettings.allowOpenChatNotes}
-            onValueChange={(v) => updateSafetySettings({ allowOpenChatNotes: v })}
+            value={safetySettings.readReceipts}
+            onValueChange={(v) => updateSafetySettings({ readReceipts: v })}
             trackColor={{ true: Colors.primary, false: Colors.border }}
           />
         </View>
@@ -188,53 +360,94 @@ export default function SettingsScreen() {
         ))}
       </View>
 
+      {/* Notifications */}
       <View style={styles.card}>
-        <View style={styles.serverHeader}>
-          <Text style={styles.sectionTitle}>Node.js Backend</Text>
-          <View
-            style={[
-              styles.statusBadge,
-              {
-                backgroundColor: backendReachable
-                  ? Colors.successSurface
-                  : Colors.errorSurface,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.statusBadgeText,
-                { color: backendReachable ? Colors.success : Colors.error },
-              ]}
-            >
-              {backendReachable ? 'Connected' : 'Offline'}
-            </Text>
+        <Text style={styles.sectionTitle}>Notifications</Text>
+        {(
+          [
+            { key: 'matches', title: 'New Matches' },
+            { key: 'likes', title: 'Likes Received' },
+            { key: 'messages', title: 'Chat Messages' },
+            { key: 'hangouts', title: 'Hangout Requests' },
+            { key: 'blindDate', title: 'Blind Date Invites' },
+          ] as const
+        ).map((item) => (
+          <View key={item.key} style={styles.toggleRow}>
+            <Text style={[styles.toggleTitle, { flex: 1 }]}>{item.title}</Text>
+            <Switch
+              value={notifPrefs[item.key] !== false}
+              onValueChange={(v) =>
+                updateSafetySettings({
+                  notificationPrefs: { ...notifPrefs, [item.key]: v },
+                })
+              }
+              trackColor={{ true: Colors.primary, false: Colors.border }}
+            />
           </View>
+        ))}
+      </View>
+
+      {/* Affordating+ Promo & Support */}
+      <View style={styles.plusCard}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.plusTitle}>Affordating+</Text>
+          <Text style={styles.toggleSub}>
+            Unlimited Open Chat notes, priority Blind Dates, and see who liked you.
+          </Text>
         </View>
-        <Text style={styles.toggleSub}>
-          Set your PC’s Wi-Fi IP (e.g. http://192.168.1.10:8787) or deployed API URL.
-        </Text>
-        <TextInput
-          value={serverDraft}
-          onChangeText={setServerDraft}
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={styles.serverInput}
-        />
         <PrimaryButton
-          title="Test & Save Server URL"
-          onPress={handleSaveServer}
-          loading={testingServer}
+          title="Upgrade"
           compact
+          onPress={() =>
+            Alert.alert(
+              'Affordating+',
+              'Memberships are managed securely on workforme.space and Play Store.',
+            )
+          }
         />
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>Help & Legal</Text>
+        <Pressable
+          onPress={() => Linking.openURL('https://affordating.workforme.space/guidelines')}
+          style={styles.menuRow}
+        >
+          <Text style={styles.toggleTitle}>Community Guidelines</Text>
+          <Ionicons name="open-outline" size={16} color={Colors.textSecondary} />
+        </Pressable>
+        <Pressable
+          onPress={() => Linking.openURL('https://affordating.workforme.space/terms')}
+          style={styles.menuRow}
+        >
+          <Text style={styles.toggleTitle}>Terms of Service</Text>
+          <Ionicons name="open-outline" size={16} color={Colors.textSecondary} />
+        </Pressable>
+        <Pressable
+          onPress={() => Linking.openURL('https://affordating.workforme.space/privacy')}
+          style={[styles.menuRow, { borderBottomWidth: 0 }]}
+        >
+          <Text style={styles.toggleTitle}>Privacy Policy</Text>
+          <Ionicons name="open-outline" size={16} color={Colors.textSecondary} />
+        </Pressable>
       </View>
 
       <View style={styles.actionsStack}>
         <SecondaryButton title="Sign Out" onPress={handleLogout} />
+        <Pressable onPress={handleDeactivate} style={styles.secondaryDangerBtn}>
+          <Text style={styles.secondaryDangerText}>Deactivate Account</Text>
+        </Pressable>
         <Pressable onPress={handleDeleteAccount} style={styles.deleteBtn}>
-          <Text style={styles.deleteText}>Delete Account</Text>
+          <Text style={styles.deleteText}>Delete Account Permanently</Text>
         </Pressable>
       </View>
+
+      <LocationPickerModal
+        visible={locationModalVisible}
+        currentCity={currentUser.city}
+        onClose={() => setLocationModalVisible(false)}
+        onSelect={(loc) => void handleSelectLocation(loc)}
+      />
     </ScreenContainer>
   );
 }
@@ -253,7 +466,7 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: Colors.surface,
-    borderRadius: Radii.lg,
+    borderRadius: Radii.xl,
     padding: Spacing.md,
     marginBottom: Spacing.md,
     borderWidth: 1,
@@ -269,7 +482,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: Spacing.xs,
+    paddingVertical: 6,
   },
   label: {
     ...Typography.body,
@@ -278,21 +491,43 @@ const styles = StyleSheet.create({
   value: {
     ...Typography.bodyMedium,
     color: Colors.textPrimary,
+    maxWidth: '62%',
   },
-  verifyLinkRow: {
+  linkRow: {
     marginTop: Spacing.xs,
+    paddingTop: Spacing.xs,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
   },
-  verifyLink: {
-    ...Typography.label,
+  linkText: {
+    ...Typography.captionBold,
     color: Colors.primary,
+  },
+  locationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: Spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
+    marginBottom: Spacing.sm,
+  },
+  sliderHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  chipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.xs,
   },
   toggleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.sm,
-    paddingVertical: Spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: Colors.borderSubtle,
+    paddingVertical: Spacing.xs,
   },
   toggleTitle: {
     ...Typography.bodyMedium,
@@ -306,7 +541,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: Spacing.xs,
+    paddingVertical: 8,
     borderTopWidth: 1,
     borderTopColor: Colors.borderSubtle,
   },
@@ -318,42 +553,48 @@ const styles = StyleSheet.create({
     ...Typography.captionBold,
     color: Colors.primary,
   },
-  serverHeader: {
+  plusCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+    backgroundColor: Colors.surfaceTinted,
+    borderRadius: Radii.xl,
+    padding: Spacing.md,
+    marginBottom: Spacing.md,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  plusTitle: {
+    ...Typography.h3,
+    color: Colors.primary,
+    marginBottom: 2,
+  },
+  menuRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-  },
-  statusBadge: {
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 3,
-    borderRadius: Radii.pill,
-  },
-  statusBadgeText: {
-    ...Typography.captionBold,
-  },
-  serverInput: {
-    minHeight: Layout.minTouchTarget,
-    backgroundColor: Colors.background,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    borderRadius: Radii.md,
-    paddingHorizontal: Spacing.md,
-    marginTop: Spacing.sm,
-    marginBottom: Spacing.sm,
-    ...Typography.body,
-    color: Colors.textPrimary,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
   },
   actionsStack: {
-    gap: Spacing.md,
-    marginTop: Spacing.sm,
-    marginBottom: Spacing.xl,
+    gap: Spacing.sm,
+    marginBottom: Spacing.xxl,
+  },
+  secondaryDangerBtn: {
+    alignItems: 'center',
+    paddingVertical: Spacing.xs,
+  },
+  secondaryDangerText: {
+    ...Typography.label,
+    color: Colors.textSecondary,
   },
   deleteBtn: {
     alignItems: 'center',
-    paddingVertical: Spacing.sm,
+    paddingVertical: Spacing.xs,
   },
   deleteText: {
-    ...Typography.bodyMedium,
+    ...Typography.label,
     color: Colors.error,
   },
 });

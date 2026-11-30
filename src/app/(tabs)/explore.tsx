@@ -22,7 +22,7 @@ import {
   TintedButton,
 } from '../../components/Buttons';
 import { useApp } from '../../store/AppContext';
-import { Hangout, HangoutCategory, NearbyStory } from '../../types/models';
+import { Hangout, HangoutCategory } from '../../types/models';
 import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 import { useResponsive } from '../../utils/responsive';
 import { INPUT_LIMITS, sanitizeLimitedText } from '../../utils/inputValidation';
@@ -48,13 +48,17 @@ export default function ExploreScreen() {
     addStory,
     uploadPhoto,
     markStoryViewed,
+    reportUser,
   } = useApp();
   const { hangoutColumns } = useResponsive();
 
   const [selectedCategory, setSelectedCategory] =
     useState<HangoutCategory>('All plans');
-  const [activeStory, setActiveStory] = useState<NearbyStory | null>(null);
+  const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
   const [selectedHangoutId, setSelectedHangoutId] = useState<string | null>(null);
+
+  const activeStory =
+    activeStoryIndex !== null ? stories[activeStoryIndex] ?? null : null;
 
   const [storyComposerVisible, setStoryComposerVisible] = useState(false);
   const [storyDraftImage, setStoryDraftImage] = useState<string>(
@@ -80,7 +84,8 @@ export default function ExploreScreen() {
 
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      quality: 0.7,
+      allowsEditing: false,
+      quality: 0.72,
       base64: true,
     });
     if (!res.canceled && res.assets[0]?.uri) {
@@ -194,22 +199,31 @@ export default function ExploreScreen() {
 
   return (
     <ScreenContainer edges={['top']}>
-      <View style={styles.header}>
-        <View>
+      <View style={styles.headerStack}>
+        <View style={styles.headerTop}>
           <Text style={styles.title}>Explore</Text>
           <View style={styles.locationRow}>
             <Ionicons name="location" size={13} color={Colors.primary} />
-            <Text style={styles.subtitle}>
+            <Text style={styles.subtitle} numberOfLines={1}>
               {currentUser.city} · {hangouts.length} plans today
             </Text>
           </View>
         </View>
 
-        <PrimaryButton
-          title="+ Create Hangout"
-          onPress={() => router.push('/create-hangout')}
-          compact
-        />
+        <View style={styles.headerActionsRow}>
+          <PrimaryButton
+            title="+ Create Hangout"
+            onPress={() => router.push('/create-hangout')}
+            compact
+            style={{ flex: 1 }}
+          />
+          <TintedButton
+            title="Blind Date"
+            onPress={() => router.push('/blind-date')}
+            leftIcon={<Ionicons name="eye-off-outline" size={15} color={Colors.primary} />}
+            compact
+          />
+        </View>
       </View>
 
       <FlatList
@@ -237,12 +251,12 @@ export default function ExploreScreen() {
                 <Text style={styles.storyName}>Add Story</Text>
               </Pressable>
 
-              {stories.map((story) => (
+              {stories.map((story, idx) => (
                 <Pressable
                   key={story.id}
                   onPress={() => {
                     markStoryViewed(story.id);
-                    setActiveStory(story);
+                    setActiveStoryIndex(idx);
                   }}
                   style={styles.storyItem}
                 >
@@ -258,7 +272,7 @@ export default function ExploreScreen() {
                     />
                   </View>
                   <Text style={styles.storyName} numberOfLines={1}>
-                    {story.userName}
+                    {story.userId === currentUser.id ? 'You' : story.userName}
                   </Text>
                 </Pressable>
               ))}
@@ -289,7 +303,7 @@ export default function ExploreScreen() {
         visible={Boolean(activeStory)}
         transparent
         animationType="fade"
-        onRequestClose={() => setActiveStory(null)}
+        onRequestClose={() => setActiveStoryIndex(null)}
       >
         <View style={styles.storyModalBackdrop}>
           <View style={styles.storyModalCard}>
@@ -301,23 +315,76 @@ export default function ExploreScreen() {
                 />
                 <View>
                   <Text style={styles.storyModalName}>
-                    {activeStory?.userName}
+                    {activeStory?.userId === currentUser.id
+                      ? 'You'
+                      : activeStory?.userName}
                   </Text>
                   <Text style={styles.storyModalTime}>
                     {activeStory?.timeAgoLabel}
                   </Text>
                 </View>
               </View>
-              <Pressable onPress={() => setActiveStory(null)}>
-                <Ionicons name="close" size={24} color={Colors.textOnPrimary} />
-              </Pressable>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                {activeStory && activeStory.userId !== currentUser.id ? (
+                  <Pressable
+                    onPress={() => {
+                      const target = activeStory;
+                      Alert.alert(
+                        'Report Story',
+                        'Report this story for inappropriate content?',
+                        [
+                          { text: 'Cancel', style: 'cancel' },
+                          {
+                            text: 'Report',
+                            style: 'destructive',
+                            onPress: async () => {
+                              await reportUser(target.userId, 'Inappropriate story');
+                              setActiveStoryIndex(null);
+                            },
+                          },
+                        ],
+                      );
+                    }}
+                  >
+                    <Ionicons name="flag-outline" size={20} color={Colors.surface} />
+                  </Pressable>
+                ) : null}
+                <Pressable onPress={() => setActiveStoryIndex(null)}>
+                  <Ionicons name="close" size={24} color={Colors.textOnPrimary} />
+                </Pressable>
+              </View>
             </View>
 
-            <Image
-              source={{ uri: activeStory?.storyImageUrl }}
-              style={styles.storyModalImage}
-              resizeMode="cover"
-            />
+            <View style={{ position: 'relative' }}>
+              <Image
+                source={{ uri: activeStory?.storyImageUrl }}
+                style={styles.storyModalImage}
+                resizeMode="cover"
+              />
+              <View style={styles.storyNavOverlay}>
+                <Pressable
+                  style={{ flex: 1 }}
+                  onPress={() =>
+                    setActiveStoryIndex((i) =>
+                      i !== null && i > 0 ? i - 1 : i,
+                    )
+                  }
+                />
+                <Pressable
+                  style={{ flex: 1 }}
+                  onPress={() =>
+                    setActiveStoryIndex((i) => {
+                      if (i === null) return null;
+                      if (i + 1 < stories.length) {
+                        markStoryViewed(stories[i + 1].id);
+                        return i + 1;
+                      }
+                      return null;
+                    })
+                  }
+                />
+              </View>
+            </View>
             <Text style={styles.storyModalCaption}>{activeStory?.caption}</Text>
           </View>
         </View>
@@ -483,12 +550,25 @@ export default function ExploreScreen() {
 }
 
 const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  headerStack: {
     paddingVertical: Spacing.sm,
-    gap: Spacing.sm,
+    gap: Spacing.xs,
+  },
+  headerTop: {
+    flexDirection: 'column',
+  },
+  headerActionsRow: {
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    alignItems: 'center',
+  },
+  storyNavOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: 'row',
   },
   title: {
     ...Typography.h1,

@@ -3,13 +3,18 @@ import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-nativ
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as ImagePicker from 'expo-image-picker';
-import * as Location from 'expo-location';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { IconCircleButton, PrimaryButton, SelectableChip } from '../components/Buttons';
+import { DatePickerModal } from '../components/DatePickerModal';
+import { TimePickerModal } from '../components/WheelPickerModal';
+import {
+  LocationPickerModal,
+  SelectedLocation,
+} from '../components/LocationPickerModal';
 import { useApp } from '../store/AppContext';
 import { HangoutCategory } from '../types/models';
 import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
-import { formatDobInput, INPUT_LIMITS, sanitizeLimitedText } from '../utils/inputValidation';
+import { INPUT_LIMITS, sanitizeLimitedText } from '../utils/inputValidation';
 
 const HANGOUT_CATS: Exclude<HangoutCategory, 'All plans'>[] = [
   'Food & Coffee',
@@ -21,10 +26,15 @@ const HANGOUT_CATS: Exclude<HangoutCategory, 'All plans'>[] = [
 export default function CreateHangoutScreen() {
   const { currentUser, createHangout, uploadPhoto } = useApp();
 
+  const today = new Date();
+  const defaultDate = `${String(today.getMonth() + 1).padStart(2, '0')}/${String(
+    today.getDate(),
+  ).padStart(2, '0')}/${today.getFullYear()}`;
+
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
-  const [dateLabel, setDateLabel] = useState('11/28/2026');
+  const [dateLabel, setDateLabel] = useState(defaultDate);
   const [timeLabel, setTimeLabel] = useState('05:30 PM');
   const [category, setCategory] =
     useState<Exclude<HangoutCategory, 'All plans'>>('Walks & Outdoors');
@@ -32,34 +42,10 @@ export default function CreateHangoutScreen() {
   const [coverImageUrl, setCoverImageUrl] = useState<string | undefined>(undefined);
   const [previewMode, setPreviewMode] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [detectingLoc, setDetectingLoc] = useState(false);
+  const [dateModalVisible, setDateModalVisible] = useState(false);
+  const [timeModalVisible, setTimeModalVisible] = useState(false);
+  const [locModalVisible, setLocModalVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const handleUseCurrentLocation = async () => {
-    setDetectingLoc(true);
-    try {
-      const perm = await Location.requestForegroundPermissionsAsync();
-      if (!perm.granted) return;
-      const pos =
-        (await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-        }).catch(() => null)) || (await Location.getLastKnownPositionAsync());
-      if (!pos) return;
-      const places = await Location.reverseGeocodeAsync({
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-      });
-      const p = places[0];
-      const label = [p?.name || p?.street, p?.district || p?.city]
-        .filter(Boolean)
-        .join(', ');
-      if (label) {
-        setLocation(sanitizeLimitedText(label, INPUT_LIMITS.hangoutLocation));
-      }
-    } finally {
-      setDetectingLoc(false);
-    }
-  };
 
   const handlePickCover = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -67,8 +53,7 @@ export default function CreateHangoutScreen() {
 
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [16, 9],
+      allowsEditing: false,
       quality: 0.7,
       base64: true,
     });
@@ -83,6 +68,11 @@ export default function CreateHangoutScreen() {
         setError(err instanceof Error ? err.message : 'Unable to upload cover image.');
       }
     }
+  };
+
+  const handleLocationPick = (loc: SelectedLocation) => {
+    const label = [loc.neighborhood, loc.city].filter(Boolean).join(', ');
+    setLocation(sanitizeLimitedText(label || loc.city, INPUT_LIMITS.hangoutLocation));
   };
 
   const handlePublish = async () => {
@@ -180,7 +170,9 @@ export default function CreateHangoutScreen() {
             </Text>
             <TextInput
               value={title}
-              onChangeText={(t) => setTitle(sanitizeLimitedText(t, INPUT_LIMITS.hangoutTitle))}
+              onChangeText={(t) =>
+                setTitle(sanitizeLimitedText(t, INPUT_LIMITS.hangoutTitle))
+              }
               placeholder="Planning a walk this evening."
               placeholderTextColor={Colors.textMuted}
               maxLength={INPUT_LIMITS.hangoutTitle}
@@ -197,7 +189,7 @@ export default function CreateHangoutScreen() {
               onChangeText={(t) =>
                 setDescription(sanitizeLimitedText(t, INPUT_LIMITS.hangoutDescription))
               }
-              placeholder="Heading to Sukhna Lake promenade around sunset for a brisk 4 km walk and lemon soda after."
+              placeholder="Heading to Sukhna Lake promenade around sunset..."
               placeholderTextColor={Colors.textMuted}
               multiline
               numberOfLines={3}
@@ -208,66 +200,42 @@ export default function CreateHangoutScreen() {
           </View>
 
           <View style={styles.field}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={styles.label}>Location</Text>
-              <Pressable onPress={handleUseCurrentLocation} disabled={detectingLoc}>
-                <Text style={[styles.previewText, { fontSize: 12, marginBottom: Spacing.xs }]}>
-                  {detectingLoc ? 'Locating...' : 'Use my GPS'}
-                </Text>
-              </Pressable>
-            </View>
-            <View style={styles.iconInput}>
+            <Text style={styles.label}>Location</Text>
+            <Pressable
+              onPress={() => setLocModalVisible(true)}
+              style={styles.iconInput}
+            >
               <Ionicons name="location-outline" size={18} color={Colors.primary} />
-              <TextInput
-                value={location}
-                onChangeText={(t) =>
-                  setLocation(sanitizeLimitedText(t, INPUT_LIMITS.hangoutLocation))
-                }
-                placeholder="Sukhna Lake, Sector 1"
-                placeholderTextColor={Colors.textMuted}
-                maxLength={INPUT_LIMITS.hangoutLocation}
-                style={styles.iconInner}
-              />
-            </View>
+              <Text
+                numberOfLines={1}
+                style={[styles.iconInnerText, !location && { color: Colors.textMuted }]}
+              >
+                {location || 'Select city or spot'}
+              </Text>
+              <Ionicons name="chevron-down" size={16} color={Colors.textSecondary} />
+            </Pressable>
           </View>
 
           <View style={styles.twoCol}>
             <View style={{ flex: 1 }}>
               <Text style={styles.label}>Date</Text>
-              <View style={styles.iconInput}>
-                <TextInput
-                  value={dateLabel}
-                  onChangeText={(t) => setDateLabel(formatDobInput(t))}
-                  placeholder="MM/DD/YYYY"
-                  keyboardType="number-pad"
-                  maxLength={INPUT_LIMITS.hangoutDate}
-                  style={styles.iconInner}
-                />
-                <Ionicons
-                  name="calendar-outline"
-                  size={16}
-                  color={Colors.textSecondary}
-                />
-              </View>
+              <Pressable
+                onPress={() => setDateModalVisible(true)}
+                style={styles.iconInput}
+              >
+                <Text style={styles.iconInnerText}>{dateLabel}</Text>
+                <Ionicons name="calendar-outline" size={16} color={Colors.primary} />
+              </Pressable>
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.label}>Time</Text>
-              <View style={styles.iconInput}>
-                <TextInput
-                  value={timeLabel}
-                  onChangeText={(t) =>
-                    setTimeLabel(sanitizeLimitedText(t, INPUT_LIMITS.hangoutTime))
-                  }
-                  placeholder="05:30 PM"
-                  maxLength={INPUT_LIMITS.hangoutTime}
-                  style={styles.iconInner}
-                />
-                <Ionicons
-                  name="time-outline"
-                  size={16}
-                  color={Colors.textSecondary}
-                />
-              </View>
+              <Pressable
+                onPress={() => setTimeModalVisible(true)}
+                style={styles.iconInput}
+              >
+                <Text style={styles.iconInnerText}>{timeLabel}</Text>
+                <Ionicons name="time-outline" size={16} color={Colors.primary} />
+              </Pressable>
             </View>
           </View>
 
@@ -308,6 +276,29 @@ export default function CreateHangoutScreen() {
         onPress={handlePublish}
         loading={publishing}
         style={{ marginTop: Spacing.lg, marginBottom: Spacing.xl }}
+      />
+
+      <DatePickerModal
+        visible={dateModalVisible}
+        mode="future"
+        initialValue={dateLabel}
+        title="Select Hangout Date"
+        onClose={() => setDateModalVisible(false)}
+        onSelect={(d) => setDateLabel(d)}
+      />
+
+      <TimePickerModal
+        visible={timeModalVisible}
+        initialValue={timeLabel}
+        onClose={() => setTimeModalVisible(false)}
+        onSelect={(t) => setTimeLabel(t)}
+      />
+
+      <LocationPickerModal
+        visible={locModalVisible}
+        currentCity={currentUser.city}
+        onClose={() => setLocModalVisible(false)}
+        onSelect={handleLocationPick}
       />
     </ScreenContainer>
   );
@@ -353,12 +344,14 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   coverText: {
-    ...Typography.captionBold,
+    ...Typography.label,
     color: Colors.primary,
   },
   coverPreview: {
     width: '100%',
-    height: '100%',
+    height: 140,
+    borderRadius: Radii.lg,
+    marginBottom: Spacing.sm,
   },
   field: {
     marginBottom: Spacing.md,
@@ -399,7 +392,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: Spacing.xs,
   },
-  iconInner: {
+  iconInnerText: {
     flex: 1,
     ...Typography.body,
     color: Colors.textPrimary,
@@ -414,34 +407,35 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: Spacing.xs,
   },
+  errorText: {
+    ...Typography.captionBold,
+    color: Colors.error,
+  },
   previewCard: {
     backgroundColor: Colors.surface,
     borderRadius: Radii.xl,
-    padding: Spacing.lg,
+    padding: Spacing.md,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
-    gap: Spacing.xs,
     ...Shadows.card,
   },
   previewMeta: {
     ...Typography.captionBold,
     color: Colors.primary,
+    marginBottom: 4,
   },
   previewTitle: {
     ...Typography.h2,
     color: Colors.textPrimary,
+    marginBottom: 4,
   },
   previewBody: {
     ...Typography.body,
     color: Colors.textSecondary,
+    marginBottom: Spacing.sm,
   },
   previewCap: {
     ...Typography.caption,
-    color: Colors.textSecondary,
-    marginTop: Spacing.xs,
-  },
-  errorText: {
-    ...Typography.captionBold,
-    color: Colors.error,
+    color: Colors.textMuted,
   },
 });

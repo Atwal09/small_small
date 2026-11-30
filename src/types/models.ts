@@ -1,5 +1,6 @@
 export type IntentOption = 'Dating' | 'New friends' | 'Activity buddies';
 export type GenderOption = 'Woman' | 'Man' | 'Non-binary';
+export type GenderPreference = 'Women' | 'Men' | 'Non-binary' | 'Everyone';
 export type AuthProvider = 'google' | 'phone' | 'email';
 export type OnboardingStage = 1 | 2 | 3 | 'complete';
 
@@ -51,6 +52,7 @@ export interface DiscoveryFilters {
   ageMin: number;
   ageMax: number;
   intent: IntentOption | 'All';
+  genderPreference?: GenderPreference;
   verifiedOnly: boolean;
 }
 
@@ -126,4 +128,22 @@ export interface SafetySettings {
   showOnlineStatus: boolean;
   readReceipts: boolean;
   allowOpenChatNotes: boolean;
+  storyExpiryHours?: 6 | 12 | 24 | 48;
+  genderPreference?: GenderPreference;
+  genderIdentityLabel?: string;
+  openChatWho?: 'verified' | 'hangouts' | 'everyone';
+  filterRepeatedOpeners?: boolean;
+  paused?: boolean;
+  blindDateOptIn?: boolean;
+  reduceMotion?: boolean;
+  hapticsEnabled?: boolean;
+  accountStatus?: 'active' | 'deactivated' | 'suspended';
+  notificationPrefs?: {
+    matches?: boolean;
+    likes?: boolean;
+    messages?: boolean;
+    requests?: boolean;
+    hangouts?: boolean;
+    blindDate?: boolean;
+  };
 }

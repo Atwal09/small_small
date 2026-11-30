@@ -87,7 +87,7 @@ export function getActiveApiBaseUrl(): string {
   return activeBaseUrl;
 }
 
-async function request<T>(
+async function requestOnce<T>(
   path: string,
   options: {
     method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -96,7 +96,7 @@ async function request<T>(
     timeoutMs?: number;
   } = {},
 ): Promise<T> {
-  const { method = 'GET', token, body, timeoutMs = 10000 } = options;
+  const { method = 'GET', token, body, timeoutMs = 20000 } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -127,18 +127,39 @@ async function request<T>(
     if (err instanceof ApiError) throw err;
     if (err instanceof Error && err.name === 'AbortError') {
       throw new ApiError(
-        `Timed out reaching server at ${activeBaseUrl}. Check that the Node.js backend is running.`,
+        'Connection timed out. Please check your internet and try again.',
         0,
         'NETWORK_TIMEOUT',
       );
     }
     throw new ApiError(
-      `Cannot connect to server at ${activeBaseUrl}. Check Wi-Fi or update Server URL in Settings.`,
+      'Unable to reach Affordating right now. Please check your internet connection.',
       0,
       'NETWORK_ERROR',
     );
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function request<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    token?: string;
+    body?: unknown;
+    timeoutMs?: number;
+  } = {},
+): Promise<T> {
+  try {
+    return await requestOnce<T>(path, options);
+  } catch (err) {
+    // Auto-retry once on transient cold-start/Wi-Fi blip
+    if (err instanceof ApiError && err.status === 0) {
+      await new Promise((r) => setTimeout(r, 700));
+      return requestOnce<T>(path, options);
+    }
+    throw err;
   }
 }
 
@@ -202,8 +223,32 @@ export const api = {
   logout: (token: string) =>
     request<{ ok: boolean }>('/api/auth/logout', { method: 'POST', token }),
 
+  deactivateAccount: (token: string) =>
+    request<{ ok: boolean }>('/api/auth/deactivate', { method: 'POST', token }),
+
   deleteAccount: (token: string) =>
     request<{ ok: boolean }>('/api/auth/account', { method: 'DELETE', token }),
+
+  checkLivenessFrame: (
+    token: string,
+    payload: {
+      step: 'center' | 'blink' | 'left' | 'right';
+      frameBase64: string;
+      prevFrameBase64?: string;
+    },
+  ) =>
+    request<{
+      faceDetected: boolean;
+      retry: boolean;
+      estimatedGender?: string;
+      estimatedAge?: number;
+      message: string;
+    }>('/api/profile/liveness-check', {
+      method: 'POST',
+      token,
+      body: payload,
+      timeoutMs: 20000,
+    }),
 
   updateProfile: (
     token: string,
@@ -252,6 +297,7 @@ export const api = {
       ageMin: String(filters.ageMin),
       ageMax: String(filters.ageMax),
       intent: filters.intent,
+      genderPreference: filters.genderPreference || 'Everyone',
       verifiedOnly: String(filters.verifiedOnly),
     }).toString();
     return request<{ profiles: UserProfile[]; canRewind: boolean }>(
@@ -301,6 +347,12 @@ export const api = {
       token,
       body: { accept },
     }),
+
+  unmatchUser: (token: string, targetUserId: string) =>
+    request<{ ok: boolean }>(
+      `/api/connections/${encodeURIComponent(targetUserId)}/unmatch`,
+      { method: 'POST', token },
+    ),
 
   getConversations: (token: string) =>
     request<{ conversations: Conversation[] }>('/api/messages/conversations', {
@@ -416,5 +468,61 @@ export const api = {
       method: 'POST',
       token,
       body: { token: pushToken, platform },
+    }),
+
+  getBlindDateStatus: (token: string) =>
+    request<{
+      status: 'idle' | 'paired';
+      conversationId: string | null;
+      revealed: boolean;
+      myRevealed?: boolean;
+      partner: {
+        id: string;
+        firstName: string;
+        age: number;
+        city: string;
+        interests: string[];
+        bio: string;
+        photoUrl: string | null;
+      } | null;
+    }>('/api/explore/blind-date/status', { token }),
+
+  joinBlindDate: (token: string) =>
+    request<{
+      status: 'paired';
+      conversationId: string;
+      revealed: boolean;
+      myRevealed: boolean;
+      partner: {
+        id: string;
+        firstName: string;
+        age: number;
+        city: string;
+        interests: string[];
+        bio: string;
+        photoUrl: string | null;
+      };
+    }>('/api/explore/blind-date/join', { method: 'POST', token }),
+
+  revealBlindDate: (token: string) =>
+    request<{
+      revealed: boolean;
+      myRevealed: boolean;
+      conversationId: string;
+      partner: {
+        id: string;
+        firstName: string;
+        age: number;
+        city: string;
+        interests: string[];
+        bio: string;
+        photoUrl: string | null;
+      } | null;
+    }>('/api/explore/blind-date/reveal', { method: 'POST', token }),
+
+  leaveBlindDate: (token: string) =>
+    request<{ ok: boolean }>('/api/explore/blind-date/leave', {
+      method: 'POST',
+      token,
     }),
 };

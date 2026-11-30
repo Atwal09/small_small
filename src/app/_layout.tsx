@@ -36,6 +36,7 @@ export default function RootLayout() {
           <Stack.Screen name="settings" />
           <Stack.Screen name="edit-profile" />
           <Stack.Screen name="message-requests" />
+          <Stack.Screen name="blind-date" />
         </Stack>
       </AppProvider>
     </SafeAreaProvider>

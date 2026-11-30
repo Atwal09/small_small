@@ -1,10 +1,18 @@
 const net = require('node:net');
 const tls = require('node:tls');
 
+function cleanEnv(val) {
+  return String(val || '').trim().replace(/^["']|["']$/g, '');
+}
+
 function getMailProvider() {
-  if (process.env.RESEND_API_KEY) return 'resend';
-  if (process.env.BREVO_API_KEY) return 'brevo';
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (cleanEnv(process.env.RESEND_API_KEY)) return 'resend';
+  if (cleanEnv(process.env.BREVO_API_KEY)) return 'brevo';
+  if (
+    cleanEnv(process.env.SMTP_HOST) &&
+    cleanEnv(process.env.SMTP_USER) &&
+    cleanEnv(process.env.SMTP_PASS)
+  ) {
     return 'smtp';
   }
   return 'none';
@@ -32,12 +40,13 @@ function buildOtpHtml(code) {
 }
 
 async function sendViaResend({ to, subject, html, text }) {
-  const from =
-    process.env.EMAIL_FROM || 'Affordating <onboarding@resend.dev>';
+  const apiKey = cleanEnv(process.env.RESEND_API_KEY);
+  const rawFrom = cleanEnv(process.env.EMAIL_FROM) || 'Affordating <onboarding@resend.dev>';
+  const from = rawFrom.includes('@') ? rawFrom : 'Affordating <onboarding@resend.dev>';
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ from, to: [to], subject, html, text }),

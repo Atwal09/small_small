@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   Linking as RNLinking,
-  Modal,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -20,7 +19,7 @@ import {
 import { SegmentedControl } from '../components/SegmentedControl';
 import { useApp } from '../store/AppContext';
 import { OnboardingStage } from '../types/models';
-import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
+import { Colors, Layout, Radii, Spacing, Typography } from '../theme/tokens';
 import { INPUT_LIMITS, isValidEmail, sanitizeEmail } from '../utils/inputValidation';
 
 function routeAfterAuth(stage: OnboardingStage) {
@@ -34,9 +33,6 @@ export default function AuthScreen() {
   const params = useLocalSearchParams<{ mode?: string }>();
   const {
     session,
-    authConfig,
-    apiBaseUrl,
-    setApiBaseUrl,
     requestOtp,
     startGoogleOAuth,
     completeGoogleOAuthCode,
@@ -49,10 +45,7 @@ export default function AuthScreen() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const [serverModalVisible, setServerModalVisible] = useState(false);
-  const [serverDraft, setServerDraft] = useState(apiBaseUrl);
-  const [serverStatus, setServerStatus] = useState<string | null>(null);
+  const awaitingGoogleRef = useRef(false);
 
   const isSignIn = mode === 'signin';
 
@@ -62,6 +55,21 @@ export default function AuthScreen() {
     }
   }, [session]);
 
+  // Reset Google loading smoothly if user returns from browser without picking an account
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && awaitingGoogleRef.current) {
+        setTimeout(() => {
+          if (awaitingGoogleRef.current) {
+            awaitingGoogleRef.current = false;
+            setGoogleLoading(false);
+          }
+        }, 700);
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
   const handleOAuthUrl = useCallback(
     async (incomingUrl: string | null) => {
       if (!incomingUrl) return;
@@ -69,6 +77,7 @@ export default function AuthScreen() {
       if (parsed.path !== 'auth-callback' && !incomingUrl.includes('auth-callback')) {
         return;
       }
+      awaitingGoogleRef.current = false;
       const codeParam = parsed.queryParams?.code;
       const errParam = parsed.queryParams?.error;
       if (typeof errParam === 'string' && errParam) {
@@ -106,11 +115,13 @@ export default function AuthScreen() {
   const handleGoogle = async () => {
     setError(null);
     setGoogleLoading(true);
+    awaitingGoogleRef.current = true;
     try {
       const redirectUri = ExpoLinking.createURL('auth-callback');
       const { authUrl } = await startGoogleOAuth(isSignIn, redirectUri);
       await RNLinking.openURL(authUrl);
     } catch (err) {
+      awaitingGoogleRef.current = false;
       setGoogleLoading(false);
       setError(
         err instanceof Error
@@ -149,24 +160,10 @@ export default function AuthScreen() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Unable to send email verification code. Please check your connection.',
+          : 'Unable to send email verification code right now.',
       );
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleSaveServer = async () => {
-    setServerStatus('Checking connection...');
-    const ok = await setApiBaseUrl(serverDraft);
-    setServerStatus(
-      ok
-        ? 'Connected to Affordating backend!'
-        : 'Server unreachable at this URL. Check that the backend is online.',
-    );
-    if (ok) {
-      setError(null);
-      setTimeout(() => setServerModalVisible(false), 600);
     }
   };
 
@@ -179,16 +176,7 @@ export default function AuthScreen() {
           accessibilityLabel="Back to Welcome"
         />
         <Text style={styles.brandTitle}>Affordating</Text>
-        <IconCircleButton
-          icon={<Ionicons name="server-outline" size={18} color={Colors.textSecondary} />}
-          onPress={() => {
-            setServerDraft(apiBaseUrl);
-            setServerStatus(null);
-            setServerModalVisible(true);
-          }}
-          accessibilityLabel="Configure backend server URL"
-          size={40}
-        />
+        <View style={{ width: 44 }} />
       </View>
 
       <SegmentedControl
@@ -207,22 +195,16 @@ export default function AuthScreen() {
         <Text style={styles.subtitle}>
           {isSignIn
             ? 'Continue with Google or verify with your email to jump right back in.'
-            : 'Verify with Google or your email address. Phone verification is disabled for now.'}
+            : 'Get started with Google or verify using your email address.'}
         </Text>
       </View>
 
       <SecondaryButton
-        title={googleLoading ? 'Opening Google...' : 'Continue with Google'}
+        title={googleLoading ? 'Waiting for Google...' : 'Continue with Google'}
         onPress={handleGoogle}
         disabled={loading || googleLoading}
         leftIcon={<Ionicons name="logo-google" size={18} color={Colors.primary} />}
       />
-
-      {authConfig && !authConfig.googleOAuthEnabled ? (
-        <Text style={styles.configNote}>
-          Google OAuth awaits server Client ID & Secret. Email OTP works immediately below.
-        </Text>
-      ) : null}
 
       <View style={styles.dividerRow}>
         <View style={styles.dividerLine} />
@@ -268,66 +250,6 @@ export default function AuthScreen() {
         disabled={googleLoading || !isValidEmail(email)}
         style={{ marginTop: Spacing.md }}
       />
-
-      <Pressable
-        onPress={() => {
-          setServerDraft(apiBaseUrl);
-          setServerStatus(null);
-          setServerModalVisible(true);
-        }}
-        style={styles.serverPill}
-      >
-        <Ionicons name="link-outline" size={14} color={Colors.textSecondary} />
-        <Text style={styles.serverPillText} numberOfLines={1}>
-          Server: {apiBaseUrl}
-        </Text>
-      </Pressable>
-
-      <Modal
-        visible={serverModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setServerModalVisible(false)}
-      >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => setServerModalVisible(false)}
-        >
-          <Pressable style={styles.modalCard} onPress={() => {}}>
-            <Text style={styles.modalTitle}>Backend Server URL</Text>
-            <Text style={styles.modalSub}>
-              Enter your Node.js server URL (e.g. https://affordating.workforme.space).
-            </Text>
-            <TextInput
-              value={serverDraft}
-              onChangeText={(v) => setServerDraft(v.trim().slice(0, 180))}
-              placeholder="https://affordating.workforme.space"
-              placeholderTextColor={Colors.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              maxLength={180}
-              style={styles.modalInput}
-            />
-            {serverStatus ? (
-              <Text style={styles.serverStatusText}>{serverStatus}</Text>
-            ) : null}
-            <View style={styles.modalActions}>
-              <SecondaryButton
-                title="Cancel"
-                onPress={() => setServerModalVisible(false)}
-                compact
-                style={{ flex: 1 }}
-              />
-              <PrimaryButton
-                title="Test & Save"
-                onPress={handleSaveServer}
-                compact
-                style={{ flex: 1 }}
-              />
-            </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
     </ScreenContainer>
   );
 }
@@ -356,12 +278,6 @@ const styles = StyleSheet.create({
   subtitle: {
     ...Typography.body,
     color: Colors.textSecondary,
-  },
-  configNote: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
-    textAlign: 'center',
-    marginTop: Spacing.xs,
   },
   dividerRow: {
     flexDirection: 'row',
@@ -413,58 +329,6 @@ const styles = StyleSheet.create({
   errorText: {
     ...Typography.captionBold,
     color: Colors.error,
-    marginTop: Spacing.xs,
-  },
-  serverPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    marginTop: Spacing.lg,
-    paddingVertical: Spacing.xs,
-  },
-  serverPillText: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: Colors.overlay,
-    justifyContent: 'center',
-    padding: Spacing.lg,
-  },
-  modalCard: {
-    backgroundColor: Colors.surface,
-    borderRadius: Radii.xl,
-    padding: Spacing.lg,
-    gap: Spacing.sm,
-    ...Shadows.elevated,
-  },
-  modalTitle: {
-    ...Typography.h2,
-    color: Colors.textPrimary,
-  },
-  modalSub: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
-  },
-  modalInput: {
-    minHeight: Layout.minTouchTarget,
-    backgroundColor: Colors.background,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    borderRadius: Radii.md,
-    paddingHorizontal: Spacing.md,
-    ...Typography.body,
-    color: Colors.textPrimary,
-  },
-  serverStatusText: {
-    ...Typography.captionBold,
-    color: Colors.primary,
-  },
-  modalActions: {
-    flexDirection: 'row',
-    gap: Spacing.sm,
     marginTop: Spacing.xs,
   },
 });

@@ -70,6 +70,18 @@ async function requireAuth(req, res, next) {
     if (!user) {
       return res.status(401).json({ error: 'Account no longer exists.' });
     }
+    if (user.safetySettings?.accountStatus === 'suspended') {
+      return res.status(403).json({
+        error: 'This account has been suspended and cannot access Affordating.',
+        code: 'ACCOUNT_SUSPENDED',
+      });
+    }
+    if (user.safetySettings?.accountStatus === 'deactivated') {
+      return res.status(403).json({
+        error: 'Your account is deactivated. Sign in again to recover it.',
+        code: 'ACCOUNT_DEACTIVATED',
+      });
+    }
 
     req.user = user;
     req.authPayload = payload;

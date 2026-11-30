@@ -509,6 +509,26 @@ class PgStore {
     );
   }
 
+  async removeMatch(userAId, userBId) {
+    await this.init();
+    const pool = this.getPool();
+    await pool.query(
+      `DELETE FROM matches
+       WHERE (user_a_id = $1 AND user_b_id = $2) OR (user_a_id = $2 AND user_b_id = $1)`,
+      [userAId, userBId],
+    );
+    await pool.query(
+      `DELETE FROM likes
+       WHERE (from_user_id = $1 AND to_user_id = $2) OR (from_user_id = $2 AND to_user_id = $1)`,
+      [userAId, userBId],
+    );
+    await pool.query(
+      `UPDATE conversations SET is_mutual_match = FALSE
+       WHERE (user_a_id = $1 AND user_b_id = $2) OR (user_a_id = $2 AND user_b_id = $1)`,
+      [userAId, userBId],
+    );
+  }
+
   async _hydrateConversations(convRows) {
     if (convRows.length === 0) return [];
     const ids = convRows.map((c) => c.id);

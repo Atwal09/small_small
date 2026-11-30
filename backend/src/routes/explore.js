@@ -59,7 +59,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const store = getStore();
     const meId = req.user.id;
-    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
     const active = await store.getActiveStories(cutoff);
 
     const stories = [];
@@ -67,14 +67,17 @@ router.get(
       if (await store.isBlockedBetween(meId, s.userId)) continue;
       const owner = await store.getUserById(s.userId);
       if (!owner) continue;
+      const expiryHours = Number(owner.safetySettings?.storyExpiryHours || 24);
+      if (Date.now() - Number(s.createdAt) > expiryHours * 3600 * 1000) continue;
       stories.push({
         id: s.id,
         userId: s.userId,
-        userName: owner.firstName || 'User',
+        userName: s.userId === meId ? 'You' : owner.firstName || 'User',
         avatarUrl: resolveMediaUrl(req, owner.photos?.[0] || ''),
         storyImageUrl: resolveMediaUrl(req, s.imageUrl),
         caption: s.caption || '',
         timeAgoLabel: formatTimeAgo(s.createdAt),
+        expiresInHours: expiryHours,
         viewed: (s.viewedBy || []).includes(meId),
       });
     }
@@ -91,12 +94,16 @@ router.post(
     if (!imageUrl) {
       return res.status(400).json({ error: 'Story image URL is required.' });
     }
+    const cleanCaption = String(caption || '').trim().slice(0, 120);
+    if (/https?:\/\/|www\./i.test(cleanCaption)) {
+      return res.status(400).json({ error: 'Links are not allowed in story captions.' });
+    }
 
     const story = await getStore().createStory({
       id: `s_${crypto.randomUUID().slice(0, 8)}`,
       userId: req.user.id,
       imageUrl,
-      caption: String(caption || '').trim(),
+      caption: cleanCaption,
       createdAt: Date.now(),
       viewedBy: [],
     });
@@ -105,11 +112,12 @@ router.post(
       story: {
         id: story.id,
         userId: story.userId,
-        userName: req.user.firstName || 'You',
+        userName: 'You',
         avatarUrl: resolveMediaUrl(req, req.user.photos?.[0] || ''),
         storyImageUrl: resolveMediaUrl(req, story.imageUrl),
         caption: story.caption,
         timeAgoLabel: 'Just now',
+        expiresInHours: Number(req.user.safetySettings?.storyExpiryHours || 24),
         viewed: false,
       },
     });
@@ -277,6 +285,169 @@ router.post(
     requests[targetIdx] = { ...requests[targetIdx], status: decision };
     const updated = await store.updateHangout(h.id, { joinRequests: requests });
     res.json({ hangout: await serializeHangout(store, updated, req.user.id, req) });
+  }),
+);
+
+// Blind Date pairing using existing OTP/session key store + conversations
+router.get(
+  '/blind-date/status',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const pairEntry = await store.getOtp(`blindpair:${req.user.id}`);
+    if (!pairEntry) {
+      return res.json({ status: 'idle', partner: null, conversationId: null, revealed: false });
+    }
+    const meta = JSON.parse(pairEntry.contact);
+    const partner = await store.getUserById(meta.partnerId);
+    const partnerReveal = await store.getOtp(`blindreveal:${meta.partnerId}:${req.user.id}`);
+    const myReveal = await store.getOtp(`blindreveal:${req.user.id}:${meta.partnerId}`);
+    const revealed = Boolean(partnerReveal && myReveal);
+
+    res.json({
+      status: 'paired',
+      conversationId: meta.conversationId,
+      revealed,
+      myRevealed: Boolean(myReveal),
+      partner: partner
+        ? {
+            id: partner.id,
+            firstName: revealed ? partner.firstName : 'Mystery Match',
+            age: partner.age,
+            city: partner.city,
+            interests: partner.interests.slice(0, 3),
+            bio: partner.bio,
+            photoUrl: revealed ? resolveMediaUrl(req, partner.photos?.[0] || '') : null,
+          }
+        : null,
+    });
+  }),
+);
+
+router.post(
+  '/blind-date/join',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const meId = req.user.id;
+    const allUsers = await store.listUsers();
+    const candidates = [];
+    for (const u of allUsers) {
+      if (u.id === meId) continue;
+      if (await store.isBlockedBetween(meId, u.id)) continue;
+      candidates.push(u);
+    }
+
+    if (candidates.length === 0) {
+      return res.status(404).json({ error: 'No Blind Date matches available nearby right now.' });
+    }
+
+    const partner = candidates[crypto.randomInt(0, candidates.length)];
+    let conv = await store.findConversationBetween(meId, partner.id);
+    if (!conv) {
+      conv = await store.createConversation({
+        id: `conv_${crypto.randomUUID().slice(0, 8)}`,
+        participantIds: [meId, partner.id],
+        isMutualMatch: false,
+        initiatedByUserId: meId,
+        unreadBy: { [meId]: 0, [partner.id]: 0 },
+        freeMessagesSentBy: { [meId]: 0, [partner.id]: 0 },
+        createdAt: Date.now(),
+        messages: [],
+      });
+    }
+
+    const expiresAt = Date.now() + 24 * 3600 * 1000;
+    await store.saveOtp(`blindpair:${meId}`, {
+      code: conv.id,
+      provider: 'blind',
+      contact: JSON.stringify({ partnerId: partner.id, conversationId: conv.id }),
+      expiresAt,
+    });
+
+    res.json({
+      status: 'paired',
+      conversationId: conv.id,
+      revealed: false,
+      myRevealed: false,
+      partner: {
+        id: partner.id,
+        firstName: 'Mystery Match',
+        age: partner.age,
+        city: partner.city,
+        interests: partner.interests.slice(0, 3),
+        bio: partner.bio,
+        photoUrl: null,
+      },
+    });
+  }),
+);
+
+router.post(
+  '/blind-date/reveal',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const meId = req.user.id;
+    const pairEntry = await store.getOtp(`blindpair:${meId}`);
+    if (!pairEntry) {
+      return res.status(400).json({ error: 'Join a Blind Date first.' });
+    }
+    const meta = JSON.parse(pairEntry.contact);
+    const partnerId = meta.partnerId;
+
+    await store.saveOtp(`blindreveal:${meId}:${partnerId}`, {
+      code: '1',
+      provider: 'blind',
+      contact: partnerId,
+      expiresAt: Date.now() + 24 * 3600 * 1000,
+    });
+
+    // If partner is a seeded profile or already opted to reveal, complete reveal seamlessly
+    const partner = await store.getUserById(partnerId);
+    const isSeedPartner = String(partnerId).startsWith('u_') && partner?.email?.endsWith('@affordating.app');
+    if (isSeedPartner) {
+      await store.saveOtp(`blindreveal:${partnerId}:${meId}`, {
+        code: '1',
+        provider: 'blind',
+        contact: meId,
+        expiresAt: Date.now() + 24 * 3600 * 1000,
+      });
+      await store.addLike(meId, partnerId);
+      await store.addLike(partnerId, meId);
+      await store.createMatch(`match_${crypto.randomUUID().slice(0, 8)}`, meId, partnerId);
+      await store.markConversationMutualMatch(meta.conversationId);
+    }
+
+    const partnerReveal = await store.getOtp(`blindreveal:${partnerId}:${meId}`);
+    const revealed = Boolean(partnerReveal);
+
+    res.json({
+      revealed,
+      myRevealed: true,
+      conversationId: meta.conversationId,
+      partner: partner
+        ? {
+            id: partner.id,
+            firstName: revealed ? partner.firstName : 'Mystery Match',
+            age: partner.age,
+            city: partner.city,
+            interests: partner.interests.slice(0, 3),
+            bio: partner.bio,
+            photoUrl: revealed ? resolveMediaUrl(req, partner.photos?.[0] || '') : null,
+          }
+        : null,
+    });
+  }),
+);
+
+router.post(
+  '/blind-date/leave',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    await store.deleteOtp(`blindpair:${req.user.id}`).catch(() => {});
+    res.json({ ok: true });
   }),
 );
 

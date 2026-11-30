@@ -33,12 +33,18 @@ function resolvePublicBaseUrl(req) {
   return `${proto}://${host}`;
 }
 
+function upgradeGooglePhoto(url) {
+  if (!url || typeof url !== 'string') return '';
+  return url.replace(/=s\d+-c$/, '=s400-c');
+}
+
 async function upsertGoogleUser(store, { email, firstName, lastName, photoUrl, isSignIn }) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
   if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
     throw new Error('Google account did not return a valid email address.');
   }
 
+  const highResPhoto = upgradeGooglePhoto(photoUrl);
   let user = await store.findUserByContact('email', normalizedEmail);
   if (!user) {
     const newId = `u_${crypto.randomUUID().slice(0, 8)}`;
@@ -51,16 +57,14 @@ async function upsertGoogleUser(store, { email, firstName, lastName, photoUrl, i
       firstName: cleanFirst.slice(0, 24),
       lastName: lastName ? String(lastName).trim().slice(0, 24) : undefined,
       username: `${cleanFirst.toLowerCase().replace(/[^a-z0-9]/g, '') || 'user'}_${crypto.randomInt(100, 999)}`.slice(0, 20),
-      age: 25,
+      age: 24,
       dateOfBirth: '',
       city: 'Chandigarh',
       gender: 'Woman',
       bio: '',
-      openTo: ['Dating', 'New friends'],
+      openTo: [],
       interests: [],
-      photos: photoUrl
-        ? [photoUrl]
-        : ['https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&q=80'],
+      photos: highResPhoto ? [highResPhoto] : [],
       isVerified: false,
       distanceKm: 0.5,
       isOnline: true,
@@ -69,17 +73,35 @@ async function upsertGoogleUser(store, { email, firstName, lastName, photoUrl, i
         showOnlineStatus: true,
         readReceipts: true,
         allowOpenChatNotes: true,
+        storyExpiryHours: 24,
+        genderPreference: 'Everyone',
+        accountStatus: 'active',
       },
       createdAt: Date.now(),
     });
     await store.addLike('u_meera', user.id);
   } else {
-    const patch = { isOnline: true };
+    if (user.safetySettings?.accountStatus === 'suspended') {
+      const err = new Error('This account has been suspended.');
+      err.statusCode = 403;
+      throw err;
+    }
+    const patch = {
+      isOnline: true,
+      ...(user.safetySettings?.accountStatus === 'deactivated'
+        ? {
+            safetySettings: {
+              ...user.safetySettings,
+              accountStatus: 'active',
+            },
+          }
+        : {}),
+    };
     if (firstName && !user.firstName) {
       patch.firstName = String(firstName).trim().slice(0, 24);
     }
-    if (photoUrl && (!Array.isArray(user.photos) || user.photos.length === 0)) {
-      patch.photos = [photoUrl];
+    if (highResPhoto && (!Array.isArray(user.photos) || user.photos.length === 0)) {
+      patch.photos = [highResPhoto];
     }
     user = await store.updateUser(user.id, patch);
   }
@@ -128,10 +150,19 @@ router.post(
 
     let deliveredViaEmail = false;
     if (provider === 'email' && isEmailDeliveryConfigured()) {
-      await sendOtpEmail(normalized, code);
-      deliveredViaEmail = true;
+      try {
+        await sendOtpEmail(normalized, code);
+        deliveredViaEmail = true;
+      } catch (mailErr) {
+        console.error('[OTP Email Error]', mailErr);
+        await store.deleteOtp(`${provider}:${normalized}`).catch(() => {});
+        return res.status(502).json({
+          error: `Email delivery failed: ${mailErr.message || 'Check email configuration.'}`,
+          code: 'EMAIL_SEND_FAILED',
+        });
+      }
     } else if (provider === 'email' && !allowDevOtp()) {
-      await store.deleteOtp(`${provider}:${normalized}`);
+      await store.deleteOtp(`${provider}:${normalized}`).catch(() => {});
       return res.status(503).json({
         error: 'Email delivery is not configured on the server yet.',
         code: 'EMAIL_NOT_CONFIGURED',
@@ -206,7 +237,7 @@ router.post(
         city: 'Chandigarh',
         gender: 'Woman',
         bio: '',
-        openTo: ['Dating', 'New friends'],
+        openTo: [],
         interests: [],
         photos: [],
         isVerified: false,
@@ -217,12 +248,31 @@ router.post(
           showOnlineStatus: true,
           readReceipts: true,
           allowOpenChatNotes: true,
+          storyExpiryHours: 24,
+          genderPreference: 'Everyone',
+          accountStatus: 'active',
         },
         createdAt: Date.now(),
       });
       await store.addLike('u_meera', user.id);
     } else {
-      user = await store.updateUser(user.id, { isOnline: true });
+      if (user.safetySettings?.accountStatus === 'suspended') {
+        return res.status(403).json({
+          error: 'This account has been suspended.',
+          code: 'ACCOUNT_SUSPENDED',
+        });
+      }
+      user = await store.updateUser(user.id, {
+        isOnline: true,
+        ...(user.safetySettings?.accountStatus === 'deactivated'
+          ? {
+              safetySettings: {
+                ...user.safetySettings,
+                accountStatus: 'active',
+              },
+            }
+          : {}),
+      });
     }
 
     const token = signToken({ userId: user.id, provider });
@@ -499,6 +549,21 @@ router.post(
   requireAuth,
   asyncHandler(async (req, res) => {
     await getStore().updateUser(req.user.id, { isOnline: false });
+    res.json({ ok: true });
+  }),
+);
+
+router.post(
+  '/deactivate',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    await getStore().updateUser(req.user.id, {
+      isOnline: false,
+      safetySettings: {
+        ...req.user.safetySettings,
+        accountStatus: 'deactivated',
+      },
+    });
     res.json({ ok: true });
   }),
 );

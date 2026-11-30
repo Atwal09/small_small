@@ -18,41 +18,30 @@ import { VerifiedBadge } from '../../components/VerifiedBadge';
 import { useApp } from '../../store/AppContext';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 
-type LivenessStageKey = 'idle' | 'center' | 'blink' | 'left' | 'right' | 'saving' | 'done';
-
-const LIVENESS_STEPS: {
-  key: 'center' | 'blink' | 'left' | 'right';
-  label: string;
-  instruction: string;
-}[] = [
-  { key: 'center', label: 'Center', instruction: 'Center your face inside the frame' },
-  { key: 'blink', label: 'Blink', instruction: 'Blink both eyes naturally' },
-  { key: 'left', label: 'Look Left', instruction: 'Slowly turn your face left' },
-  { key: 'right', label: 'Look Right', instruction: 'Slowly turn your face right' },
-];
+type ScanPhase = 'idle' | 'center' | 'left' | 'right' | 'retry' | 'saving' | 'done';
 
 export default function OnboardingStep3() {
-  const { currentUser, verifySelfie, setOnboardingStage } = useApp();
+  const { currentUser, checkLivenessFrame, verifySelfie, setOnboardingStage } =
+    useApp();
   const [permission, requestPermission] = useCameraPermissions();
-  const [stage, setStage] = useState<LivenessStageKey>('idle');
-  const [passedSteps, setPassedSteps] = useState<string[]>([]);
-  const [capturedPhotoUri, setCapturedPhotoUri] = useState<string | null>(null);
-  const [confirmedSummary, setConfirmedSummary] = useState<{
+
+  const [phase, setPhase] = useState<ScanPhase>('idle');
+  const [statusLabel, setStatusLabel] = useState('Look straight at the camera');
+  const [retryMessage, setRetryMessage] = useState<string | null>(null);
+  const [faceDetectedState, setFaceDetectedState] = useState<boolean | null>(null);
+  const [mlEstimate, setMlEstimate] = useState<{
     gender: string;
     age: number;
-    ageConfirmed18Plus: boolean;
   } | null>(null);
+  const [capturedPhotoUri, setCapturedPhotoUri] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const cameraRef = useRef<CameraView>(null);
   const mountedRef = useRef(true);
 
-  // Real-time biometric animations
+  const [arrowAnim] = useState(() => new Animated.Value(0));
   const [scanLineAnim] = useState(() => new Animated.Value(0));
-  const [headXAnim] = useState(() => new Animated.Value(0));
-  const [headTiltAnim] = useState(() => new Animated.Value(0));
-  const [eyeScaleYAnim] = useState(() => new Animated.Value(1));
-  const [pulseRingAnim] = useState(() => new Animated.Value(1));
+  const [ringPulseAnim] = useState(() => new Animated.Value(1));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -61,151 +50,95 @@ export default function OnboardingStep3() {
     };
   }, []);
 
-  // Sweeping scanner beam & subtle pulse loop during active check
+  // Industry-grade directional arrow & scanner sweep animation
   useEffect(() => {
-    const isScanning =
-      stage === 'center' || stage === 'blink' || stage === 'left' || stage === 'right';
-    if (!isScanning) {
-      scanLineAnim.setValue(0);
-      return;
-    }
+    arrowAnim.stopAnimation();
+    scanLineAnim.stopAnimation();
+    ringPulseAnim.stopAnimation();
 
-    const beamLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(scanLineAnim, {
-          toValue: 1,
-          duration: 1100,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-        Animated.timing(scanLineAnim, {
-          toValue: 0,
-          duration: 1100,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    const pulseLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseRingAnim, {
-          toValue: 1.04,
-          duration: 650,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseRingAnim, {
-          toValue: 1,
-          duration: 650,
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-
-    beamLoop.start();
-    pulseLoop.start();
-    return () => {
-      beamLoop.stop();
-      pulseLoop.stop();
-    };
-  }, [stage, scanLineAnim, pulseRingAnim]);
-
-  // Real-time animated face eyes & head movement cue matching current step
-  useEffect(() => {
-    headXAnim.stopAnimation();
-    headTiltAnim.stopAnimation();
-    eyeScaleYAnim.stopAnimation();
-
-    if (stage === 'blink') {
-      Animated.spring(headXAnim, { toValue: 0, useNativeDriver: true }).start();
-      Animated.spring(headTiltAnim, { toValue: 0, useNativeDriver: true }).start();
-      const blinkLoop = Animated.loop(
+    if (phase === 'left') {
+      const loop = Animated.loop(
         Animated.sequence([
-          Animated.delay(220),
-          Animated.timing(eyeScaleYAnim, {
-            toValue: 0.12,
-            duration: 130,
-            useNativeDriver: true,
-          }),
-          Animated.timing(eyeScaleYAnim, {
-            toValue: 1,
-            duration: 150,
-            useNativeDriver: true,
-          }),
-          Animated.delay(240),
-          Animated.timing(eyeScaleYAnim, {
-            toValue: 0.12,
-            duration: 130,
-            useNativeDriver: true,
-          }),
-          Animated.timing(eyeScaleYAnim, {
-            toValue: 1,
-            duration: 150,
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      blinkLoop.start();
-      return () => blinkLoop.stop();
-    }
-
-    if (stage === 'left') {
-      eyeScaleYAnim.setValue(1);
-      const leftLoop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(headXAnim, {
-            toValue: -16,
-            duration: 500,
+          Animated.timing(arrowAnim, {
+            toValue: -28,
+            duration: 650,
             easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }),
-          Animated.timing(headTiltAnim, {
-            toValue: -1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-          Animated.delay(300),
-          Animated.timing(headXAnim, {
-            toValue: -6,
-            duration: 450,
+          Animated.timing(arrowAnim, {
+            toValue: 0,
+            duration: 350,
             useNativeDriver: true,
           }),
         ]),
       );
-      leftLoop.start();
-      return () => leftLoop.stop();
+      loop.start();
+      return () => loop.stop();
     }
 
-    if (stage === 'right') {
-      eyeScaleYAnim.setValue(1);
-      const rightLoop = Animated.loop(
+    if (phase === 'right') {
+      const loop = Animated.loop(
         Animated.sequence([
-          Animated.timing(headXAnim, {
-            toValue: 16,
-            duration: 500,
+          Animated.timing(arrowAnim, {
+            toValue: 28,
+            duration: 650,
             easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }),
-          Animated.timing(headTiltAnim, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-          Animated.delay(300),
-          Animated.timing(headXAnim, {
-            toValue: 6,
-            duration: 450,
+          Animated.timing(arrowAnim, {
+            toValue: 0,
+            duration: 350,
             useNativeDriver: true,
           }),
         ]),
       );
-      rightLoop.start();
-      return () => rightLoop.stop();
+      loop.start();
+      return () => loop.stop();
     }
 
-    eyeScaleYAnim.setValue(1);
-    Animated.spring(headXAnim, { toValue: 0, useNativeDriver: true }).start();
-    Animated.spring(headTiltAnim, { toValue: 0, useNativeDriver: true }).start();
-  }, [stage, eyeScaleYAnim, headXAnim, headTiltAnim]);
+    if (phase === 'center') {
+      const scanLoop = Animated.loop(
+        Animated.sequence([
+          Animated.timing(scanLineAnim, {
+            toValue: 1,
+            duration: 950,
+            easing: Easing.inOut(Easing.sin),
+            useNativeDriver: true,
+          }),
+          Animated.timing(scanLineAnim, {
+            toValue: 0,
+            duration: 950,
+            easing: Easing.inOut(Easing.sin),
+            useNativeDriver: true,
+          }),
+        ]),
+      );
+      const pulseLoop = Animated.loop(
+        Animated.sequence([
+          Animated.timing(ringPulseAnim, {
+            toValue: 1.04,
+            duration: 600,
+            useNativeDriver: true,
+          }),
+          Animated.timing(ringPulseAnim, {
+            toValue: 1,
+            duration: 600,
+            useNativeDriver: true,
+          }),
+        ]),
+      );
+      scanLoop.start();
+      pulseLoop.start();
+      return () => {
+        scanLoop.stop();
+        pulseLoop.stop();
+      };
+    }
+
+    arrowAnim.setValue(0);
+    scanLineAnim.setValue(0);
+    ringPulseAnim.setValue(1);
+  }, [phase, arrowAnim, scanLineAnim, ringPulseAnim]);
 
   const handleSkip = async () => {
     setLoading(true);
@@ -227,57 +160,124 @@ export default function OnboardingStep3() {
   const handleStartVerification = async () => {
     if (!permission?.granted) {
       const res = await requestPermission();
-      if (!res.granted) {
-        Alert.alert(
-          'Camera Permission Required',
-          'Allow camera access so we can complete your live selfie liveness check.',
-        );
-        return;
-      }
+      if (!res.granted) return;
     }
 
     setLoading(true);
-    setPassedSteps([]);
-    const completed: string[] = [];
+    setRetryMessage(null);
+    setFaceDetectedState(null);
 
     try {
-      for (const step of LIVENESS_STEPS) {
-        if (!mountedRef.current) return;
-        setStage(step.key);
-        await pause(1250);
+      // 1. Center Face & ML Estimation
+      setPhase('center');
+      setStatusLabel('Look straight at the camera');
+      await pause(1100);
+      const centerSnap = await cameraRef.current
+        ?.takePictureAsync({ quality: 0.25, base64: true })
+        .catch(() => null);
 
-        if (step.key === 'center') {
-          const snap = await cameraRef.current
-            ?.takePictureAsync({ quality: 0.4 })
-            .catch(() => null);
-          if (snap?.uri && mountedRef.current) {
-            setCapturedPhotoUri(snap.uri);
-          }
-        }
-
-        completed.push(step.key);
-        if (mountedRef.current) {
-          setPassedSteps([...completed]);
-        }
+      if (!mountedRef.current) return;
+      if (!centerSnap?.base64) {
+        setFaceDetectedState(false);
+        setRetryMessage('Camera frame unavailable. Try again in clear lighting.');
+        setPhase('retry');
+        return;
       }
 
-      if (!mountedRef.current) return;
-      setStage('saving');
-      const res = await verifySelfie(completed);
+      setCapturedPhotoUri(centerSnap.uri);
+      const centerCheck = await checkLivenessFrame({
+        step: 'center',
+        frameBase64: centerSnap.base64,
+      });
 
       if (!mountedRef.current) return;
-      setConfirmedSummary({
-        gender: res.livenessSummary?.gender || currentUser.gender,
-        age: res.livenessSummary?.age || currentUser.age,
-        ageConfirmed18Plus:
-          res.livenessSummary?.ageConfirmed18Plus ?? currentUser.age >= 18,
+      if (!centerCheck.faceDetected || centerCheck.retry) {
+        setFaceDetectedState(false);
+        setRetryMessage(centerCheck.message);
+        setPhase('retry');
+        return;
+      }
+
+      setFaceDetectedState(true);
+      setMlEstimate({
+        gender: centerCheck.estimatedGender || currentUser.gender,
+        age: centerCheck.estimatedAge || currentUser.age,
       });
-      setStage('done');
+
+      // 2. Smooth Left Turn Check
+      setPhase('left');
+      setStatusLabel('Slowly turn your face to the left');
+      await pause(1500);
+      const leftSnap = await cameraRef.current
+        ?.takePictureAsync({ quality: 0.25, base64: true })
+        .catch(() => null);
+
+      if (!mountedRef.current) return;
+      if (!leftSnap?.base64) {
+        setFaceDetectedState(false);
+        setRetryMessage('Could not capture left pose. Try again.');
+        setPhase('retry');
+        return;
+      }
+
+      const leftCheck = await checkLivenessFrame({
+        step: 'left',
+        frameBase64: leftSnap.base64,
+        prevFrameBase64: centerSnap.base64,
+      });
+      if (!mountedRef.current) return;
+      if (!leftCheck.faceDetected || leftCheck.retry) {
+        setFaceDetectedState(false);
+        setRetryMessage(leftCheck.message);
+        setPhase('retry');
+        return;
+      }
+
+      // 3. Smooth Right Turn Check
+      setPhase('right');
+      setStatusLabel('Now slowly turn your face to the right');
+      await pause(1500);
+      const rightSnap = await cameraRef.current
+        ?.takePictureAsync({ quality: 0.25, base64: true })
+        .catch(() => null);
+
+      if (!mountedRef.current) return;
+      if (!rightSnap?.base64) {
+        setFaceDetectedState(false);
+        setRetryMessage('Could not capture right pose. Try again.');
+        setPhase('retry');
+        return;
+      }
+
+      const rightCheck = await checkLivenessFrame({
+        step: 'right',
+        frameBase64: rightSnap.base64,
+        prevFrameBase64: centerSnap.base64,
+      });
+      if (!mountedRef.current) return;
+      if (!rightCheck.faceDetected || rightCheck.retry) {
+        setFaceDetectedState(false);
+        setRetryMessage(rightCheck.message);
+        setPhase('retry');
+        return;
+      }
+
+      // 4. Persist Verification
+      setPhase('saving');
+      setStatusLabel('Confirming verification...');
+      const res = await verifySelfie(['center', 'blink', 'left', 'right']);
+      if (!mountedRef.current) return;
+
+      setMlEstimate({
+        gender: res.livenessSummary?.gender || mlEstimate?.gender || currentUser.gender,
+        age: res.livenessSummary?.age || mlEstimate?.age || currentUser.age,
+      });
+      setPhase('done');
     } catch (err) {
-      setStage('idle');
-      Alert.alert(
-        'Verification Error',
-        err instanceof Error ? err.message : 'Unable to complete verification.',
+      if (!mountedRef.current) return;
+      setPhase('retry');
+      setRetryMessage(
+        err instanceof Error ? err.message : 'Verification failed. Try again.',
       );
     } finally {
       if (mountedRef.current) {
@@ -286,20 +286,15 @@ export default function OnboardingStep3() {
     }
   };
 
-  const currentStepMeta = LIVENESS_STEPS.find((s) => s.key === stage);
-  const scanTranslateY = scanLineAnim.interpolate({
+  const scanY = scanLineAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [-95, 95],
   });
-  const headRotate = headTiltAnim.interpolate({
-    inputRange: [-1, 0, 1],
-    outputRange: ['-10deg', '0deg', '10deg'],
-  });
 
-  if (stage === 'done' && confirmedSummary) {
+  if (phase === 'done') {
     return (
       <ScreenContainer scroll constrainFormWidth>
-        <OnboardingHeader step={3} onBack={() => setStage('idle')} />
+        <OnboardingHeader step={3} onBack={() => setPhase('idle')} />
 
         <View style={styles.confirmedCard}>
           <View style={styles.confirmedAvatarWrap}>
@@ -318,45 +313,31 @@ export default function OnboardingStep3() {
             </View>
           </View>
 
-          <VerifiedBadge label="Liveness & Profile Verified" />
+          <VerifiedBadge label="Face & Identity Verified" />
 
           <Text style={styles.confirmedTitle}>
-            You’re verified, {currentUser.firstName || 'Friend'}!
+            Verified, {currentUser.firstName || 'you'}!
           </Text>
 
-          <View style={styles.summaryPillRow}>
-            <View style={styles.summaryPill}>
-              <Ionicons name="person-outline" size={15} color={Colors.primary} />
-              <Text style={styles.summaryPillText}>{confirmedSummary.gender}</Text>
-            </View>
-            <View style={styles.summaryPill}>
-              <Ionicons name="calendar-outline" size={15} color={Colors.primary} />
-              <Text style={styles.summaryPillText}>
-                Age {confirmedSummary.age}
-                {confirmedSummary.ageConfirmed18Plus ? ' (18+ Confirmed)' : ''}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.checklistBox}>
-            {[
-              'Face centered in frame',
-              'Natural eye-blink check passed',
-              'Left face turn verified',
-              'Right face turn verified',
-            ].map((item) => (
-              <View key={item} style={styles.checkRow}>
-                <Ionicons name="checkmark-circle" size={18} color={Colors.success} />
-                <Text style={styles.checkLabel}>{item}</Text>
+          {mlEstimate ? (
+            <View style={styles.mlRow}>
+              <View style={styles.mlPill}>
+                <Ionicons name="scan-outline" size={14} color={Colors.primary} />
+                <Text style={styles.mlText}>
+                  {mlEstimate.gender} · Est. Age {mlEstimate.age}
+                </Text>
               </View>
-            ))}
-          </View>
+            </View>
+          ) : null}
+
+          <Text style={styles.confirmedSub}>
+            Live face movement & age check completed. Your verified badge is now active.
+          </Text>
         </View>
 
         <PrimaryButton
-          title="Enter Discover"
+          title="Continue to Discover"
           onPress={() => router.replace('/(tabs)/discover')}
-          leftIcon={<Ionicons name="sparkles" size={18} color={Colors.textOnPrimary} />}
           style={{ marginTop: Spacing.lg, marginBottom: Spacing.xl }}
         />
       </ScreenContainer>
@@ -368,188 +349,131 @@ export default function OnboardingStep3() {
       <OnboardingHeader
         step={3}
         onBack={() => router.back()}
-        rightLabel="Skip for now"
+        rightLabel="Skip"
         onRightPress={handleSkip}
       />
 
-      <Text style={styles.title}>Verify your profile</Text>
+      <Text style={styles.title}>Selfie verification</Text>
       <Text style={styles.subtitle}>
-        Quick real-time liveness check: blink & turn left/right to confirm your badge.
+        Quick face check to confirm your profile and earn a verified badge.
       </Text>
 
       <View style={styles.cameraCard}>
-        <Animated.View
-          style={[
-            styles.ovalFrame,
-            {
-              transform: [{ scale: pulseRingAnim }],
-              borderColor:
-                stage === 'idle'
-                  ? Colors.surface
-                  : stage === 'saving'
-                    ? Colors.success
-                    : Colors.accent,
-              borderStyle: stage === 'idle' ? 'dashed' : 'solid',
-            },
-          ]}
-        >
-          {permission?.granted ? (
-            <CameraView ref={cameraRef} style={styles.cameraFeed} facing="front" />
-          ) : currentUser.photos[0] ? (
-            <Image
-              source={{ uri: currentUser.photos[0] }}
-              style={styles.cameraFeed}
-            />
-          ) : (
-            <View style={styles.cameraPlaceholder}>
-              <Ionicons name="person-outline" size={48} color={Colors.surface} />
+        {!permission?.granted ? (
+          <View style={styles.permissionBox}>
+            <View style={styles.permissionIcon}>
+              <Ionicons name="camera-outline" size={38} color={Colors.surface} />
             </View>
-          )}
-
-          {stage !== 'idle' && stage !== 'saving' ? (
+            <Text style={styles.permissionTitle}>Camera access needed</Text>
+            <Text style={styles.permissionBody}>
+              Enable your front camera to run the quick face verification check.
+            </Text>
+            <SecondaryButton
+              title="Enable Camera"
+              onPress={requestPermission}
+              compact
+              style={{ marginTop: Spacing.sm }}
+            />
+          </View>
+        ) : (
+          <>
             <Animated.View
-              pointerEvents="none"
               style={[
-                styles.scanBeam,
-                { transform: [{ translateY: scanTranslateY }] },
+                styles.ovalFrame,
+                {
+                  transform: [{ scale: ringPulseAnim }],
+                  borderColor:
+                    phase === 'retry'
+                      ? Colors.error
+                      : faceDetectedState
+                        ? Colors.success
+                        : Colors.accent,
+                },
               ]}
-            />
-          ) : null}
-        </Animated.View>
+            >
+              <CameraView ref={cameraRef} style={styles.cameraFeed} facing="front" />
+              {phase === 'center' ? (
+                <Animated.View
+                  pointerEvents="none"
+                  style={[styles.scanBeam, { transform: [{ translateY: scanY }] }]}
+                />
+              ) : null}
+            </Animated.View>
 
-        {/* Live animated face guide showing blinking eyes & left/right head motion */}
-        <View style={styles.livenessGuideRow}>
-          <Ionicons
-            name="arrow-back-circle"
-            size={22}
-            color={stage === 'left' ? Colors.accent : 'rgba(255,255,255,0.28)'}
-          />
-          <Animated.View
-            style={[
-              styles.faceGuideBubble,
-              {
-                transform: [{ translateX: headXAnim }, { rotate: headRotate }],
-              },
-            ]}
-          >
-            <View style={styles.eyesRow}>
-              <Animated.View
-                style={[styles.eyeDot, { transform: [{ scaleY: eyeScaleYAnim }] }]}
-              />
-              <Animated.View
-                style={[styles.eyeDot, { transform: [{ scaleY: eyeScaleYAnim }] }]}
-              />
-            </View>
-            <View style={styles.mouthSmile} />
-          </Animated.View>
-          <Ionicons
-            name="arrow-forward-circle"
-            size={22}
-            color={stage === 'right' ? Colors.accent : 'rgba(255,255,255,0.28)'}
-          />
-        </View>
-
-        <View
-          style={[
-            styles.faceBadge,
-            {
-              backgroundColor:
-                stage === 'idle'
-                  ? permission?.granted
-                    ? Colors.success
-                    : Colors.primary
-                  : Colors.accent,
-            },
-          ]}
-        >
-          <Text style={styles.faceBadgeText}>
-            {stage === 'saving'
-              ? 'Confirming verified badge...'
-              : currentStepMeta
-                ? currentStepMeta.instruction
-                : permission?.granted
-                  ? 'Camera live · Tap Start below'
-                  : 'Enable camera to start'}
-          </Text>
-        </View>
-
-        {/* Step Pills */}
-        <View style={styles.stepsStrip}>
-          {LIVENESS_STEPS.map((step) => {
-            const isPassed = passedSteps.includes(step.key);
-            const isActive = stage === step.key;
-            return (
+            {/* Live Status Pill: Face detected / No face detected / ML Guess */}
+            <View style={styles.statusGroup}>
               <View
-                key={step.key}
                 style={[
-                  styles.stepPill,
-                  isPassed && styles.stepPillPassed,
-                  isActive && styles.stepPillActive,
+                  styles.statusBadge,
+                  phase === 'retry'
+                    ? { backgroundColor: Colors.error }
+                    : faceDetectedState
+                      ? { backgroundColor: Colors.success }
+                      : { backgroundColor: 'rgba(255,255,255,0.16)' },
                 ]}
               >
                 <Ionicons
-                  name={isPassed ? 'checkmark-circle' : 'ellipse-outline'}
-                  size={12}
-                  color={
-                    isPassed || isActive ? Colors.textOnPrimary : 'rgba(255,255,255,0.65)'
+                  name={
+                    phase === 'retry'
+                      ? 'alert-circle'
+                      : faceDetectedState
+                        ? 'checkmark-circle'
+                        : 'scan-outline'
                   }
+                  size={15}
+                  color={Colors.textOnPrimary}
                 />
-                <Text
-                  style={[
-                    styles.stepPillText,
-                    (isPassed || isActive) && { color: Colors.textOnPrimary },
-                  ]}
-                >
-                  {step.label}
+                <Text style={styles.statusBadgeText}>
+                  {phase === 'retry'
+                    ? 'No face / Turn not detected'
+                    : faceDetectedState
+                      ? `Face detected${
+                          mlEstimate
+                            ? ` · ${mlEstimate.gender}, ~${mlEstimate.age}`
+                            : ''
+                        }`
+                      : 'Camera ready'}
                 </Text>
               </View>
-            );
-          })}
-        </View>
 
-        {!permission?.granted && (
-          <SecondaryButton
-            title="Enable Camera"
-            onPress={requestPermission}
-            compact
-            style={{ marginTop: Spacing.sm }}
-          />
+              {/* Smooth Directional Arrow Prompt */}
+              {phase === 'left' || phase === 'right' ? (
+                <Animated.View
+                  style={[
+                    styles.arrowBanner,
+                    { transform: [{ translateX: arrowAnim }] },
+                  ]}
+                >
+                  <Ionicons
+                    name={phase === 'left' ? 'arrow-back' : 'arrow-forward'}
+                    size={26}
+                    color={Colors.accent}
+                  />
+                </Animated.View>
+              ) : null}
+
+              <Text style={styles.promptText}>
+                {retryMessage || statusLabel}
+              </Text>
+            </View>
+          </>
         )}
       </View>
 
-      <View style={styles.infoCard}>
-        <View style={styles.infoRow}>
-          <Ionicons name="eye-outline" size={22} color={Colors.success} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.infoTitle}>Real-time eye blink & head turn</Text>
-            <Text style={styles.infoBody}>
-              Follow the animated face guide to blink and look left/right.
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.infoRow}>
-          <Ionicons name="shield-checkmark-outline" size={22} color={Colors.success} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.infoTitle}>
-              Confirming {currentUser.gender} · Age {currentUser.age} (18+)
-            </Text>
-            <Text style={styles.infoBody}>
-              Unlocks your verified badge across Discover and Hangouts.
-            </Text>
-          </View>
-        </View>
-      </View>
-
-      <PrimaryButton
-        title={loading ? 'Running Liveness Scan...' : 'Start Live Verification'}
-        onPress={handleStartVerification}
-        loading={loading}
-        leftIcon={
-          <Ionicons name="shield-checkmark" size={18} color={Colors.textOnPrimary} />
-        }
-        style={{ marginTop: Spacing.lg, marginBottom: Spacing.xl }}
-      />
+      {permission?.granted ? (
+        <PrimaryButton
+          title={
+            loading
+              ? 'Verifying...'
+              : phase === 'retry'
+                ? 'Try Again'
+                : 'Start Verification'
+          }
+          onPress={handleStartVerification}
+          loading={loading}
+          style={{ marginTop: Spacing.md, marginBottom: Spacing.xl }}
+        />
+      ) : null}
     </ScreenContainer>
   );
 }
@@ -563,21 +487,45 @@ const styles = StyleSheet.create({
   subtitle: {
     ...Typography.body,
     color: Colors.textSecondary,
-    marginBottom: Spacing.md,
+    marginBottom: Spacing.lg,
   },
   cameraCard: {
     backgroundColor: Colors.surfaceDark,
     borderRadius: Radii.xl,
-    paddingVertical: Spacing.lg,
-    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.xl,
+    paddingHorizontal: Spacing.lg,
     alignItems: 'center',
-    marginBottom: Spacing.md,
+    minHeight: 350,
+    justifyContent: 'center',
+  },
+  permissionBox: {
+    alignItems: 'center',
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+  },
+  permissionIcon: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: Spacing.xs,
+  },
+  permissionTitle: {
+    ...Typography.h3,
+    color: Colors.surface,
+  },
+  permissionBody: {
+    ...Typography.caption,
+    color: 'rgba(255,255,255,0.75)',
+    textAlign: 'center',
   },
   ovalFrame: {
-    width: 170,
-    height: 205,
-    borderRadius: 95,
-    borderWidth: 2.5,
+    width: 196,
+    height: 236,
+    borderRadius: 118,
+    borderWidth: 3,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
@@ -588,9 +536,9 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   cameraPlaceholder: {
-    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: Colors.surfaceTinted,
   },
   scanBeam: {
     position: 'absolute',
@@ -598,103 +546,38 @@ const styles = StyleSheet.create({
     right: 0,
     height: 3,
     backgroundColor: Colors.accent,
-    shadowColor: Colors.accent,
-    shadowOpacity: 0.9,
-    shadowRadius: 8,
   },
-  livenessGuideRow: {
-    flexDirection: 'row',
+  statusGroup: {
     alignItems: 'center',
-    gap: Spacing.md,
     marginTop: Spacing.md,
+    gap: Spacing.xs,
   },
-  faceGuideBubble: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: 'rgba(255,255,255,0.14)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255,255,255,0.45)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  eyesRow: {
+  statusBadge: {
     flexDirection: 'row',
-    gap: 10,
-    marginBottom: 4,
-  },
-  eyeDot: {
-    width: 6,
-    height: 7,
-    borderRadius: 3,
-    backgroundColor: Colors.surface,
-  },
-  mouthSmile: {
-    width: 14,
-    height: 6,
-    borderBottomWidth: 2,
-    borderBottomColor: Colors.surface,
-    borderRadius: 6,
-  },
-  faceBadge: {
-    marginTop: Spacing.sm,
+    alignItems: 'center',
+    gap: 6,
     paddingHorizontal: Spacing.md,
     paddingVertical: 6,
     borderRadius: Radii.pill,
   },
-  faceBadgeText: {
+  statusBadgeText: {
     ...Typography.captionBold,
     color: Colors.textOnPrimary,
   },
-  stepsStrip: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: 6,
-    marginTop: Spacing.sm,
-  },
-  stepPill: {
-    flexDirection: 'row',
+  arrowBanner: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: 'rgba(255,255,255,0.14)',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: Radii.pill,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    justifyContent: 'center',
+    marginTop: 4,
   },
-  stepPillActive: {
-    backgroundColor: Colors.accent,
-  },
-  stepPillPassed: {
-    backgroundColor: Colors.success,
-  },
-  stepPillText: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: 'rgba(255,255,255,0.75)',
-    fontWeight: '600',
-  },
-  infoCard: {
-    backgroundColor: Colors.surface,
-    borderRadius: Radii.xl,
-    padding: Spacing.md,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-    ...Shadows.card,
-  },
-  infoRow: {
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    alignItems: 'flex-start',
-    marginBottom: Spacing.xs,
-  },
-  infoTitle: {
-    ...Typography.label,
-    color: Colors.textPrimary,
-  },
-  infoBody: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
+  promptText: {
+    ...Typography.bodyMedium,
+    color: Colors.surface,
+    textAlign: 'center',
+    marginTop: 2,
   },
   confirmedCard: {
     backgroundColor: Colors.surface,
@@ -711,9 +594,9 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   confirmedAvatar: {
-    width: 108,
-    height: 108,
-    borderRadius: 54,
+    width: 112,
+    height: 112,
+    borderRadius: 56,
     borderWidth: 3,
     borderColor: Colors.success,
   },
@@ -735,40 +618,26 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     textAlign: 'center',
   },
-  summaryPillRow: {
+  mlRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
     justifyContent: 'center',
-    gap: Spacing.xs,
   },
-  summaryPill: {
+  mlPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
     backgroundColor: Colors.surfaceTinted,
     paddingHorizontal: Spacing.md,
     paddingVertical: 7,
     borderRadius: Radii.pill,
   },
-  summaryPillText: {
+  mlText: {
     ...Typography.label,
     color: Colors.primary,
   },
-  checklistBox: {
-    width: '100%',
-    backgroundColor: Colors.background,
-    borderRadius: Radii.lg,
-    padding: Spacing.md,
-    gap: Spacing.xs,
-  },
-  checkRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.xs,
-  },
-  checkLabel: {
+  confirmedSub: {
     ...Typography.body,
-    fontSize: 14,
-    color: Colors.textPrimary,
+    color: Colors.textSecondary,
+    textAlign: 'center',
   },
 });

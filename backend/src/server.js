@@ -77,6 +77,52 @@ function createApp() {
     }),
   );
 
+  app.get('/terms', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Affordating Terms of Service</title></head>
+    <body style="font-family:-apple-system,sans-serif;max-width:720px;margin:0 auto;padding:28px 20px;background:#fdf9f8;color:#1c1515;line-height:1.6">
+      <div style="display:inline-block;background:#ff5459;color:#fff;font-weight:800;padding:6px 14px;border-radius:999px">Affordating</div>
+      <h1>Terms of Service</h1>
+      <p>Effective November 2026 • Domain: workforme.space</p>
+      <h3>1. Eligibility</h3>
+      <p>You must be at least 18 years old to register or participate in Discover, Blind Date, or Hangouts.</p>
+      <h3>2. Respectful Conduct</h3>
+      <p>Harassment, spam, impersonation, automated scraping, or unsafe behavior results in account suspension.</p>
+      <h3>3. Safety & Real-Life Hangouts</h3>
+      <p>Always meet in public places and inform a trusted friend. Affordating does not share your exact GPS coordinates publicly.</p>
+      <p style="margin-top:28px;color:#6e6262">Questions? Contact support@workforme.space</p>
+    </body></html>`);
+  });
+
+  app.get('/privacy', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Affordating Privacy Policy</title></head>
+    <body style="font-family:-apple-system,sans-serif;max-width:720px;margin:0 auto;padding:28px 20px;background:#fdf9f8;color:#1c1515;line-height:1.6">
+      <div style="display:inline-block;background:#ff5459;color:#fff;font-weight:800;padding:6px 14px;border-radius:999px">Affordating</div>
+      <h1>Privacy Policy</h1>
+      <p>Effective November 2026 • Domain: workforme.space</p>
+      <h3>1. Data We Collect</h3>
+      <p>Account email, profile info, photos you upload, approximate city coordinates, and match/message activity.</p>
+      <h3>2. Location Privacy</h3>
+      <p>Other users only see approximate distance (km) or city/neighborhood when enabled—never raw GPS coordinates.</p>
+      <h3>3. Selfies & Verification</h3>
+      <p>Liveness checks confirm profile authenticity and are never displayed publicly without your choice.</p>
+      <h3>4. Account Control & Deletion</h3>
+      <p>You may deactivate (recover anytime by signing back in) or permanently delete your account in Settings → Account Settings.</p>
+      <p style="margin-top:28px;color:#6e6262">Privacy requests: support@workforme.space</p>
+    </body></html>`);
+  });
+
+  app.get('/guidelines', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Affordating Community Guidelines</title></head>
+    <body style="font-family:-apple-system,sans-serif;max-width:720px;margin:0 auto;padding:28px 20px;background:#fdf9f8;color:#1c1515;line-height:1.6">
+      <div style="display:inline-block;background:#ff5459;color:#fff;font-weight:800;padding:6px 14px;border-radius:999px">Affordating</div>
+      <h1>Community Guidelines</h1>
+      <ul><li>Use real, recent photos of yourself.</li><li>No hate speech, spam links, or solicitation.</li><li>Honor boundaries—blocking & reporting tools are available on every profile, chat, hangout, and story.</li></ul>
+    </body></html>`);
+  });
+
   app.use('/api/auth', authRoutes);
   app.use('/api/profile', profileRoutes);
   app.use('/api/settings', profileRoutes);
