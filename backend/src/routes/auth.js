@@ -4,9 +4,12 @@ const { getStore } = require('../db');
 const { requireAuth, signToken } = require('../auth');
 const { toPublicUser } = require('../serializers');
 const { checkRateLimit } = require('../services/redis');
+const { getMailProvider, isEmailDeliveryConfigured, sendOtpEmail } = require('../services/mailer');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function normalizeContact(provider, contact) {
   const trimmed = String(contact || '').trim();
@@ -16,6 +19,81 @@ function normalizeContact(provider, contact) {
 function allowDevOtp() {
   return process.env.ALLOW_DEV_OTP !== 'false';
 }
+
+function isGoogleOAuthConfigured() {
+  return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+}
+
+function resolvePublicBaseUrl(req) {
+  if (process.env.PUBLIC_BASE_URL) {
+    return process.env.PUBLIC_BASE_URL.replace(/\/+$/, '');
+  }
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
+  const host = req.get('x-forwarded-host') || req.get('host');
+  return `${proto}://${host}`;
+}
+
+async function upsertGoogleUser(store, { email, firstName, lastName, photoUrl, isSignIn }) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+    throw new Error('Google account did not return a valid email address.');
+  }
+
+  let user = await store.findUserByContact('email', normalizedEmail);
+  if (!user) {
+    const newId = `u_${crypto.randomUUID().slice(0, 8)}`;
+    const cleanFirst = (firstName || normalizedEmail.split('@')[0] || 'Alex').trim();
+    user = await store.createUser({
+      id: newId,
+      phone: '',
+      email: normalizedEmail,
+      onboardingStage: isSignIn ? 'complete' : 1,
+      firstName: cleanFirst.slice(0, 24),
+      lastName: lastName ? String(lastName).trim().slice(0, 24) : undefined,
+      username: `${cleanFirst.toLowerCase().replace(/[^a-z0-9]/g, '') || 'user'}_${crypto.randomInt(100, 999)}`.slice(0, 20),
+      age: 25,
+      dateOfBirth: '',
+      city: 'Chandigarh',
+      gender: 'Woman',
+      bio: '',
+      openTo: ['Dating', 'New friends'],
+      interests: [],
+      photos: photoUrl
+        ? [photoUrl]
+        : ['https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&q=80'],
+      isVerified: false,
+      distanceKm: 0.5,
+      isOnline: true,
+      safetySettings: {
+        showDistance: true,
+        showOnlineStatus: true,
+        readReceipts: true,
+        allowOpenChatNotes: true,
+      },
+      createdAt: Date.now(),
+    });
+    await store.addLike('u_meera', user.id);
+  } else {
+    const patch = { isOnline: true };
+    if (firstName && !user.firstName) {
+      patch.firstName = String(firstName).trim().slice(0, 24);
+    }
+    if (photoUrl && (!Array.isArray(user.photos) || user.photos.length === 0)) {
+      patch.photos = [photoUrl];
+    }
+    user = await store.updateUser(user.id, patch);
+  }
+  return user;
+}
+
+router.get('/config', (_req, res) => {
+  res.json({
+    googleOAuthEnabled: isGoogleOAuthConfigured(),
+    emailDeliveryConfigured: isEmailDeliveryConfigured(),
+    emailProvider: getMailProvider(),
+    allowDevOtp: allowDevOtp(),
+  });
+});
 
 router.post(
   '/request-otp',
@@ -28,7 +106,7 @@ router.post(
     if (!normalized) {
       return res.status(400).json({ error: 'Please enter a valid contact.' });
     }
-    if (provider === 'email' && !normalized.includes('@')) {
+    if (provider === 'email' && !EMAIL_REGEX.test(normalized)) {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
 
@@ -48,12 +126,29 @@ router.post(
       expiresAt: Date.now() + 5 * 60 * 1000,
     });
 
-    console.log(`[OTP] ${provider.toUpperCase()} code for ${normalized}: ${code}`);
+    let deliveredViaEmail = false;
+    if (provider === 'email' && isEmailDeliveryConfigured()) {
+      await sendOtpEmail(normalized, code);
+      deliveredViaEmail = true;
+    } else if (provider === 'email' && !allowDevOtp()) {
+      await store.deleteOtp(`${provider}:${normalized}`);
+      return res.status(503).json({
+        error: 'Email delivery is not configured on the server yet.',
+        code: 'EMAIL_NOT_CONFIGURED',
+      });
+    }
+
+    console.log(
+      `[OTP] ${provider.toUpperCase()} code for ${normalized}${deliveredViaEmail ? ' (emailed)' : ' (dev log)'}: ${code}`,
+    );
 
     res.json({
       success: true,
-      message: `6-digit code sent to ${normalized}`,
-      ...(allowDevOtp() ? { devOtp: code } : {}),
+      delivery: deliveredViaEmail ? 'email' : 'dev',
+      message: deliveredViaEmail
+        ? `6-digit code emailed to ${normalized}`
+        : `6-digit code sent to ${normalized}`,
+      ...(allowDevOtp() && !deliveredViaEmail ? { devOtp: code } : {}),
     });
   }),
 );
@@ -145,52 +240,230 @@ router.post(
   }),
 );
 
+router.get(
+  '/google/start',
+  asyncHandler(async (req, res) => {
+    if (!isGoogleOAuthConfigured()) {
+      return res.status(503).json({
+        error: 'Google OAuth is not configured on the server yet (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).',
+        code: 'GOOGLE_NOT_CONFIGURED',
+      });
+    }
+
+    const appRedirect = String(req.query.redirectUri || 'affordating://auth-callback');
+    const isSignIn = req.query.mode === 'signin';
+    const state = crypto.randomBytes(20).toString('hex');
+    const callbackUrl = `${resolvePublicBaseUrl(req)}/api/auth/google/callback`;
+
+    const store = getStore();
+    await store.saveOtp(`gstate:${state}`, {
+      code: state,
+      provider: 'google',
+      contact: JSON.stringify({ appRedirect, isSignIn, callbackUrl }),
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: process.env.GOOGLE_CLIENT_ID,
+      redirect_uri: callbackUrl,
+      response_type: 'code',
+      scope: 'openid email profile',
+      state,
+      prompt: 'select_account',
+      access_type: 'online',
+    });
+
+    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    if (req.query.redirect === '1') {
+      return res.redirect(authUrl);
+    }
+    res.json({ authUrl, callbackUrl });
+  }),
+);
+
+router.get(
+  '/google/callback',
+  asyncHandler(async (req, res) => {
+    const { code, state, error: oauthError } = req.query || {};
+    const store = getStore();
+    const stateEntry = state ? await store.getOtp(`gstate:${String(state)}`) : null;
+    if (state) {
+      await store.deleteOtp(`gstate:${String(state)}`).catch(() => {});
+    }
+
+    let appRedirect = 'affordating://auth-callback';
+    let isSignIn = false;
+    let callbackUrl = `${resolvePublicBaseUrl(req)}/api/auth/google/callback`;
+
+    if (stateEntry?.contact) {
+      try {
+        const meta = JSON.parse(stateEntry.contact);
+        if (meta.appRedirect) appRedirect = meta.appRedirect;
+        isSignIn = Boolean(meta.isSignIn);
+        if (meta.callbackUrl) callbackUrl = meta.callbackUrl;
+      } catch {
+        // Use defaults
+      }
+    }
+
+    const redirectWithError = (msg) => {
+      const sep = appRedirect.includes('?') ? '&' : '?';
+      const deepLink = `${appRedirect}${sep}error=${encodeURIComponent(msg)}`;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(`<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:40px;background:#fdf9f8;color:#1c1515">
+        <h2>Google Sign-In Cancelled</h2>
+        <p>${msg}</p>
+        <a href="${deepLink}" style="display:inline-block;margin-top:16px;padding:12px 24px;background:#a91d2e;color:#fff;border-radius:999px;text-decoration:none;font-weight:700">Return to Affordating</a>
+        <script>window.location.href=${JSON.stringify(deepLink)};</script>
+      </body></html>`);
+    };
+
+    if (oauthError) {
+      return redirectWithError(String(oauthError));
+    }
+    if (!stateEntry || !code) {
+      return redirectWithError('Invalid or expired Google sign-in session.');
+    }
+
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: process.env.GOOGLE_CLIENT_ID || '',
+        client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
+        redirect_uri: callbackUrl,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+
+    const tokenJson = await tokenRes.json();
+    if (!tokenRes.ok || !tokenJson.access_token) {
+      return redirectWithError(tokenJson.error_description || 'Could not verify Google login.');
+    }
+
+    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+    });
+    const profile = await userInfoRes.json();
+    if (!userInfoRes.ok || !profile.email) {
+      return redirectWithError('Could not load your Google account email.');
+    }
+
+    const exchangeCode = crypto.randomBytes(24).toString('hex');
+    await store.saveOtp(`gcode:${exchangeCode}`, {
+      code: exchangeCode,
+      provider: 'google',
+      contact: JSON.stringify({
+        email: profile.email,
+        firstName: profile.given_name || profile.name?.split(' ')[0] || 'Alex',
+        lastName: profile.family_name || '',
+        photoUrl: profile.picture || '',
+        isSignIn,
+      }),
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+
+    const sep = appRedirect.includes('?') ? '&' : '?';
+    const deepLink = `${appRedirect}${sep}code=${encodeURIComponent(exchangeCode)}`;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html><html><body style="font-family:-apple-system,sans-serif;text-align:center;padding:48px 24px;background:#fdf9f8;color:#1c1515">
+      <div style="display:inline-block;background:#ff5459;color:#fff;font-weight:800;padding:8px 16px;border-radius:999px;margin-bottom:16px">Affordating</div>
+      <h2 style="margin:8px 0">Signed in as ${profile.email}</h2>
+      <p style="color:#6e6262">Returning you to the Affordating app...</p>
+      <a href="${deepLink}" style="display:inline-block;margin-top:16px;padding:14px 28px;background:#a91d2e;color:#fff;border-radius:999px;text-decoration:none;font-weight:700">Open Affordating</a>
+      <script>setTimeout(function(){ window.location.href=${JSON.stringify(deepLink)}; }, 120);</script>
+    </body></html>`);
+  }),
+);
+
+router.post(
+  '/google/exchange',
+  asyncHandler(async (req, res) => {
+    const { code } = req.body || {};
+    const cleanCode = String(code || '').trim();
+    if (!cleanCode) {
+      return res.status(400).json({ error: 'Missing Google exchange code.' });
+    }
+
+    const store = getStore();
+    const entry = await store.getOtp(`gcode:${cleanCode}`);
+    if (!entry || entry.expiresAt < Date.now()) {
+      if (entry) await store.deleteOtp(`gcode:${cleanCode}`).catch(() => {});
+      return res.status(400).json({ error: 'Google sign-in code expired. Please try again.' });
+    }
+    await store.deleteOtp(`gcode:${cleanCode}`);
+
+    const profile = JSON.parse(entry.contact);
+    const user = await upsertGoogleUser(store, profile);
+    const token = signToken({ userId: user.id, provider: 'google' });
+
+    res.json({
+      session: {
+        token,
+        userId: user.id,
+        provider: 'google',
+        contactLabel: user.email,
+        onboardingStage: user.onboardingStage,
+      },
+      user: toPublicUser(user, user.id, req),
+      safetySettings: user.safetySettings,
+    });
+  }),
+);
+
 router.post(
   '/google',
   asyncHandler(async (req, res) => {
     const {
+      idToken,
+      accessToken,
       email = 'ananya.sharma@gmail.com',
       firstName = 'Ananya',
       isSignIn,
     } = req.body || {};
-    const normalizedEmail = String(email).trim().toLowerCase();
-    const store = getStore();
 
-    let user = await store.findUserByContact('email', normalizedEmail);
-    if (!user) {
-      const newId = `u_${crypto.randomUUID().slice(0, 8)}`;
-      user = await store.createUser({
-        id: newId,
-        phone: '',
-        email: normalizedEmail,
-        onboardingStage: isSignIn ? 'complete' : 1,
-        firstName: firstName.trim() || 'Alex',
-        username: `${(firstName || 'user').toLowerCase().replace(/[^a-z0-9]/g, '')}_${crypto.randomInt(100, 999)}`,
-        age: 25,
-        dateOfBirth: '08/14/1999',
-        city: 'Chandigarh',
-        gender: 'Woman',
-        bio: '',
-        openTo: ['Dating', 'New friends'],
-        interests: [],
-        photos: [
-          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&q=80',
-        ],
-        isVerified: false,
-        distanceKm: 0.5,
-        isOnline: true,
-        safetySettings: {
-          showDistance: true,
-          showOnlineStatus: true,
-          readReceipts: true,
-          allowOpenChatNotes: true,
-        },
-        createdAt: Date.now(),
+    let verifiedEmail = email;
+    let verifiedFirstName = firstName;
+    let verifiedLastName = '';
+    let verifiedPhoto = '';
+
+    if (idToken) {
+      const infoRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(String(idToken))}`,
+      );
+      const info = await infoRes.json();
+      if (!infoRes.ok || !info.email) {
+        return res.status(401).json({ error: 'Invalid Google ID token.' });
+      }
+      verifiedEmail = info.email;
+      verifiedFirstName = info.given_name || info.name?.split(' ')[0] || 'Alex';
+      verifiedLastName = info.family_name || '';
+      verifiedPhoto = info.picture || '';
+    } else if (accessToken) {
+      const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${String(accessToken)}` },
       });
-      await store.addLike('u_meera', user.id);
-    } else {
-      user = await store.updateUser(user.id, { isOnline: true });
+      const info = await infoRes.json();
+      if (!infoRes.ok || !info.email) {
+        return res.status(401).json({ error: 'Invalid Google access token.' });
+      }
+      verifiedEmail = info.email;
+      verifiedFirstName = info.given_name || info.name?.split(' ')[0] || 'Alex';
+      verifiedLastName = info.family_name || '';
+      verifiedPhoto = info.picture || '';
+    } else if (isGoogleOAuthConfigured() && process.env.ALLOW_DEV_GOOGLE !== 'true') {
+      return res.status(400).json({ error: 'Google token is required.' });
     }
+
+    const store = getStore();
+    const user = await upsertGoogleUser(store, {
+      email: verifiedEmail,
+      firstName: verifiedFirstName,
+      lastName: verifiedLastName,
+      photoUrl: verifiedPhoto,
+      isSignIn,
+    });
 
     const token = signToken({ userId: user.id, provider: 'google' });
     res.json({
@@ -198,7 +471,7 @@ router.post(
         token,
         userId: user.id,
         provider: 'google',
-        contactLabel: normalizedEmail,
+        contactLabel: user.email,
         onboardingStage: user.onboardingStage,
       },
       user: toPublicUser(user, user.id, req),

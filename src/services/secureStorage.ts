@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 
 const SESSION_KEY = 'affordating_auth_session_v1';
 const API_URL_KEY = 'affordating_api_base_url_v1';
+const TUTORIAL_SEEN_PREFIX = 'affordating_discover_tutorial_v1_';
 
 async function setItem(key: string, value: string): Promise<void> {
   if (Platform.OS === 'web') {
@@ -40,7 +41,7 @@ async function removeItem(key: string): Promise<void> {
 }
 
 /**
- * Persists sensitive session credentials and user-configured server URL
+ * Persists sensitive session credentials, server URL, and per-user UI state
  * using Android Keystore / iOS Keychain via expo-secure-store.
  */
 export const secureStorage = {
@@ -50,4 +51,10 @@ export const secureStorage = {
   saveApiUrl: (url: string) => setItem(API_URL_KEY, url),
   getApiUrl: () => getItem(API_URL_KEY),
   clearApiUrl: () => removeItem(API_URL_KEY),
+  getDiscoverTutorialSeen: async (userId: string) =>
+    (await getItem(`${TUTORIAL_SEEN_PREFIX}${userId}`)) === 'true',
+  setDiscoverTutorialSeen: (userId: string, seen: boolean) =>
+    seen
+      ? setItem(`${TUTORIAL_SEEN_PREFIX}${userId}`, 'true')
+      : removeItem(`${TUTORIAL_SEEN_PREFIX}${userId}`),
 };

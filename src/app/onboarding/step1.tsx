@@ -19,6 +19,14 @@ import { PrimaryButton, SelectableChip } from '../../components/Buttons';
 import { useApp } from '../../store/AppContext';
 import { GenderOption } from '../../types/models';
 import { Colors, Layout, Radii, Spacing, Typography } from '../../theme/tokens';
+import {
+  formatDobInput,
+  INPUT_LIMITS,
+  sanitizeCity,
+  sanitizeName,
+  sanitizeUsername,
+  validateDob,
+} from '../../utils/inputValidation';
 
 const SAMPLE_PHOTOS = [
   'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&q=80',
@@ -34,11 +42,19 @@ export default function OnboardingStep1() {
   const [username, setUsername] = useState(currentUser.username);
   const [dob, setDob] = useState(currentUser.dateOfBirth);
   const [city, setCity] = useState(currentUser.city);
-  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [neighborhood, setNeighborhood] = useState(currentUser.neighborhood ?? '');
+  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(
+    typeof currentUser.latitude === 'number' && typeof currentUser.longitude === 'number'
+      ? { latitude: currentUser.latitude, longitude: currentUser.longitude }
+      : null,
+  );
+  const [detectingLoc, setDetectingLoc] = useState(false);
   const [gender, setGender] = useState<GenderOption>(currentUser.gender);
   const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const dobValidation = dob.length === 10 ? validateDob(dob) : null;
 
   const isGoogle = session?.provider === 'google';
 
@@ -91,29 +107,55 @@ export default function OnboardingStep1() {
   };
 
   const handleDetectCity = async () => {
-    const perm = await Location.requestForegroundPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert(
-        'Location Permission Denied',
-        'No problem—you can type your city manually below.',
-      );
-      return;
-    }
+    setDetectingLoc(true);
+    setError(null);
     try {
-      const pos = await Location.getCurrentPositionAsync({});
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert(
+          'Location Permission Denied',
+          'Enable location permission or type your city manually below.',
+        );
+        return;
+      }
+
+      const pos =
+        (await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        }).catch(() => null)) || (await Location.getLastKnownPositionAsync());
+
+      if (!pos) {
+        Alert.alert(
+          'Location Unavailable',
+          'Turn on GPS/Location on your device or enter your city below.',
+        );
+        return;
+      }
+
       setCoords({
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
       });
+
       const places = await Location.reverseGeocodeAsync({
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
       });
-      if (places[0]?.city) {
-        setCity(places[0].city);
+      const place = places[0];
+      const detectedCity =
+        place?.city || place?.subregion || place?.region || city || 'Chandigarh';
+      const detectedArea = place?.district || place?.street || place?.name || '';
+      setCity(sanitizeCity(detectedCity));
+      if (detectedArea && detectedArea !== detectedCity) {
+        setNeighborhood(detectedArea.slice(0, 40));
       }
     } catch {
-      // Keep manual city entry
+      Alert.alert(
+        'Location Error',
+        'Could not fetch GPS coordinates. Enter your city manually.',
+      );
+    } finally {
+      setDetectingLoc(false);
     }
   };
 
@@ -122,20 +164,23 @@ export default function OnboardingStep1() {
       setError('Minimum 2 photos required to continue.');
       return;
     }
-    if (!firstName.trim()) {
-      setError('Please enter your first name.');
+    const cleanName = firstName.trim();
+    if (cleanName.length < 2) {
+      setError('First name must be at least 2 characters.');
       return;
     }
-    if (!username.trim()) {
-      setError('Please choose a username.');
+    const cleanUsername = sanitizeUsername(username);
+    if (cleanUsername.length < 3) {
+      setError('Username must be at least 3 characters (letters, numbers, _ or .).');
       return;
     }
-    if (!dob.trim()) {
-      setError('Please enter your date of birth.');
+    const dobCheck = validateDob(dob);
+    if (!dobCheck.valid) {
+      setError(dobCheck.error ?? 'Please enter a valid date of birth (MM/DD/YYYY).');
       return;
     }
-    if (!city.trim()) {
-      setError('Please enter your city.');
+    if (city.trim().length < 2) {
+      setError('Please enter or detect your city.');
       return;
     }
 
@@ -144,10 +189,12 @@ export default function OnboardingStep1() {
     try {
       await updateCurrentUser({
         photos,
-        firstName: firstName.trim(),
-        username: username.replace(/^@/, '').trim(),
+        firstName: cleanName,
+        username: cleanUsername,
         dateOfBirth: dob.trim(),
+        age: dobCheck.age ?? currentUser.age,
         city: city.trim(),
+        ...(neighborhood ? { neighborhood } : {}),
         ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
         gender,
         onboardingStage: 2,
@@ -234,26 +281,39 @@ export default function OnboardingStep1() {
       </View>
 
       <View style={styles.fieldGroup}>
-        <Text style={styles.label}>First name</Text>
+        <View style={styles.cityLabelRow}>
+          <Text style={styles.label}>First name</Text>
+          <Text style={styles.detectLink}>
+            {firstName.length}/{INPUT_LIMITS.firstName}
+          </Text>
+        </View>
         <TextInput
           value={firstName}
-          onChangeText={setFirstName}
+          onChangeText={(t) => setFirstName(sanitizeName(t))}
           placeholder="Enter your first name"
           placeholderTextColor={Colors.textMuted}
+          maxLength={INPUT_LIMITS.firstName}
           style={styles.input}
         />
       </View>
 
       <View style={styles.fieldGroup}>
-        <Text style={styles.label}>Username</Text>
+        <View style={styles.cityLabelRow}>
+          <Text style={styles.label}>Username</Text>
+          <Text style={styles.detectLink}>
+            {username.length}/{INPUT_LIMITS.username}
+          </Text>
+        </View>
         <View style={styles.prefixInput}>
           <Text style={styles.prefixAt}>@</Text>
           <TextInput
             value={username}
-            onChangeText={setUsername}
+            onChangeText={(t) => setUsername(sanitizeUsername(t))}
             placeholder="hangout_482"
             placeholderTextColor={Colors.textMuted}
             autoCapitalize="none"
+            autoCorrect={false}
+            maxLength={INPUT_LIMITS.username}
             style={styles.prefixInner}
           />
         </View>
@@ -261,13 +321,22 @@ export default function OnboardingStep1() {
 
       <View style={styles.twoCol}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.label}>Date of birth</Text>
+          <View style={styles.cityLabelRow}>
+            <Text style={styles.label}>Date of birth</Text>
+            {dobValidation?.valid && dobValidation.age !== null ? (
+              <Text style={[styles.detectLink, { color: Colors.success }]}>
+                Age {dobValidation.age}
+              </Text>
+            ) : null}
+          </View>
           <View style={styles.iconInput}>
             <TextInput
               value={dob}
-              onChangeText={setDob}
-              placeholder="mm/dd/yyyy"
+              onChangeText={(t) => setDob(formatDobInput(t))}
+              placeholder="MM/DD/YYYY"
               placeholderTextColor={Colors.textMuted}
+              keyboardType="number-pad"
+              maxLength={INPUT_LIMITS.dob}
               style={styles.iconInner}
             />
             <Ionicons name="calendar-outline" size={16} color={Colors.textSecondary} />
@@ -277,15 +346,18 @@ export default function OnboardingStep1() {
         <View style={{ flex: 1 }}>
           <View style={styles.cityLabelRow}>
             <Text style={styles.label}>Location</Text>
-            <Pressable onPress={handleDetectCity}>
-              <Text style={styles.detectLink}>Detect</Text>
+            <Pressable onPress={handleDetectCity} disabled={detectingLoc}>
+              <Text style={styles.detectLink}>
+                {detectingLoc ? 'Locating...' : coords ? 'GPS ✓ Update' : 'Detect GPS'}
+              </Text>
             </Pressable>
           </View>
           <TextInput
             value={city}
-            onChangeText={setCity}
+            onChangeText={(t) => setCity(sanitizeCity(t))}
             placeholder="Your city"
             placeholderTextColor={Colors.textMuted}
+            maxLength={INPUT_LIMITS.city}
             style={styles.input}
           />
         </View>

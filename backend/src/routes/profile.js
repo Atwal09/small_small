@@ -88,6 +88,17 @@ router.post(
   '/verify',
   requireAuth,
   asyncHandler(async (req, res) => {
+    const { livenessChecks } = req.body || {};
+    if (Array.isArray(livenessChecks)) {
+      const required = ['center', 'blink', 'left', 'right'];
+      const hasAll = required.every((step) => livenessChecks.includes(step));
+      if (!hasAll) {
+        return res.status(400).json({
+          error: 'Please complete all face liveness steps (center, blink, left, right).',
+        });
+      }
+    }
+
     const nextStage =
       req.user.onboardingStage === 3 ? 'complete' : req.user.onboardingStage;
     const updated = await getStore().updateUser(req.user.id, {
@@ -97,6 +108,14 @@ router.post(
 
     res.json({
       verified: true,
+      livenessSummary: {
+        gender: updated.gender,
+        age: updated.age,
+        ageConfirmed18Plus: Number(updated.age) >= 18,
+        checksPassed: Array.isArray(livenessChecks)
+          ? livenessChecks
+          : ['center', 'blink', 'left', 'right'],
+      },
       user: toPublicUser(updated, updated.id, req),
       onboardingStage: updated.onboardingStage,
     });

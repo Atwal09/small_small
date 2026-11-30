@@ -26,7 +26,9 @@ import {
 import {
   api,
   ApiError,
+  BackendAuthConfig,
   getActiveApiBaseUrl,
+  OtpRequestResult,
   setActiveApiBaseUrl,
 } from '../services/api';
 import { getDefaultApiBaseUrl } from '../config/apiConfig';
@@ -34,9 +36,12 @@ import { secureStorage } from '../services/secureStorage';
 
 interface AppContextValue {
   isHydrating: boolean;
+  bootProgress: number;
+  bootStatus: string;
   isSyncing: boolean;
   apiBaseUrl: string;
   backendReachable: boolean;
+  authConfig: BackendAuthConfig | null;
   session: AuthSession | null;
   currentUser: UserProfile;
   discoverProfiles: UserProfile[];
@@ -60,13 +65,18 @@ interface AppContextValue {
   requestOtp: (
     provider: Extract<AuthProvider, 'phone' | 'email'>,
     contact: string,
-  ) => Promise<{ success: boolean; message: string; devOtp?: string }>;
+  ) => Promise<OtpRequestResult>;
   completeOtpAuth: (
     provider: Extract<AuthProvider, 'phone' | 'email'>,
     contact: string,
     code: string,
     isSignIn: boolean,
   ) => Promise<AuthSession>;
+  startGoogleOAuth: (
+    isSignIn: boolean,
+    redirectUri: string,
+  ) => Promise<{ authUrl: string; callbackUrl: string }>;
+  completeGoogleOAuthCode: (code: string) => Promise<AuthSession>;
   completeGoogleAuth: (
     isSignIn: boolean,
     email?: string,
@@ -76,7 +86,15 @@ interface AppContextValue {
     patch: Partial<UserProfile> & { onboardingStage?: OnboardingStage },
   ) => Promise<void>;
   setOnboardingStage: (stage: OnboardingStage) => Promise<void>;
-  verifySelfie: () => Promise<boolean>;
+  verifySelfie: (livenessChecks?: string[]) => Promise<{
+    verified: boolean;
+    livenessSummary?: {
+      gender: string;
+      age: number;
+      ageConfirmed18Plus: boolean;
+      checksPassed: string[];
+    };
+  }>;
   uploadPhoto: (base64: string, mimeType?: string) => Promise<string>;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
@@ -161,9 +179,12 @@ const DEFAULT_SAFETY: SafetySettings = {
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isHydrating, setIsHydrating] = useState(true);
+  const [bootProgress, setBootProgress] = useState(0.08);
+  const [bootStatus, setBootStatus] = useState('Starting Affordating...');
   const [isSyncing, setIsSyncing] = useState(false);
   const [apiBaseUrl, setApiBaseUrlState] = useState(getActiveApiBaseUrl());
   const [backendReachable, setBackendReachable] = useState(true);
+  const [authConfig, setAuthConfig] = useState<BackendAuthConfig | null>(null);
 
   const [session, setSession] = useState<AuthSession | null>(null);
   const [currentUser, setCurrentUser] = useState<UserProfile>(CURRENT_USER_DEFAULT);
@@ -247,11 +268,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [persistSession],
   );
 
-  // Initial hydration from SecureStore
+  const hydratedTokenRef = useRef<string | null>(null);
+
+  // Initial hydration from SecureStore + real-time server warm-up
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
+        if (mounted) {
+          setBootProgress(0.18);
+          setBootStatus('Loading secure session...');
+        }
         const savedUrl = await secureStorage.getApiUrl();
         if (savedUrl && mounted) {
           const normalized = setActiveApiBaseUrl(savedUrl);
@@ -262,12 +289,51 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         const raw = await secureStorage.getSession();
-        if (mounted && raw) {
-          const parsed = JSON.parse(raw) as AuthSession;
-          setSession(parsed);
+        let parsedSession: AuthSession | null = null;
+        if (raw) {
+          parsedSession = JSON.parse(raw) as AuthSession;
+          hydratedTokenRef.current = parsedSession.token;
+          if (mounted) {
+            setSession(parsedSession);
+            sessionRef.current = parsedSession;
+          }
+        }
+
+        if (mounted) {
+          setBootProgress(0.45);
+          setBootStatus('Connecting to Affordating server...');
+        }
+
+        const [healthOk, cfg] = await Promise.all([
+          api
+            .checkHealth()
+            .then((r) => Boolean(r.ok))
+            .catch(() => false),
+          api.getAuthConfig().catch(() => null),
+        ]);
+        if (mounted) {
+          setBackendReachable(healthOk);
+          if (cfg) setAuthConfig(cfg);
+        }
+
+        if (parsedSession) {
+          if (mounted) {
+            setBootProgress(0.75);
+            setBootStatus('Syncing your matches & nearby feed...');
+          }
+          await syncWithSession(parsedSession, DEFAULT_FILTERS);
+        }
+
+        if (mounted) {
+          setBootProgress(1);
+          setBootStatus('Ready');
         }
       } catch {
         // Ignore corrupted stored state
+        if (mounted) {
+          setBootProgress(1);
+          setBootStatus('Ready');
+        }
       } finally {
         if (mounted) setIsHydrating(false);
       }
@@ -275,12 +341,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [syncWithSession]);
 
   // Fetch data whenever authenticated token or discoveryFilters change
   const sessionToken = session?.token ?? null;
   useEffect(() => {
     if (!sessionToken || !sessionRef.current) return;
+    if (hydratedTokenRef.current === sessionToken) {
+      hydratedTokenRef.current = null;
+      return;
+    }
     let cancelled = false;
     const active = sessionRef.current;
     void (async () => {
@@ -418,6 +488,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return res.session;
   };
 
+  const startGoogleOAuth = async (isSignIn: boolean, redirectUri: string) => {
+    return api.startGoogleOAuth(isSignIn ? 'signin' : 'signup', redirectUri);
+  };
+
+  const completeGoogleOAuthCode = async (code: string): Promise<AuthSession> => {
+    const res = await api.exchangeGoogleCode(code);
+    setBackendReachable(true);
+    setCurrentUser(res.user);
+    setSafetySettings(res.safetySettings);
+    await persistSession(res.session);
+    return res.session;
+  };
+
   const completeGoogleAuth = async (
     isSignIn: boolean,
     email = 'ananya.sharma@gmail.com',
@@ -449,12 +532,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await persistSession({ ...session, onboardingStage: res.onboardingStage });
   };
 
-  const verifySelfie = async (): Promise<boolean> => {
-    if (!session) return false;
-    const res = await api.verifySelfie(session.token);
+  const verifySelfie = async (livenessChecks?: string[]) => {
+    if (!session) return { verified: false };
+    const res = await api.verifySelfie(session.token, livenessChecks);
     setCurrentUser(res.user);
     await persistSession({ ...session, onboardingStage: res.onboardingStage });
-    return res.verified;
+    return {
+      verified: res.verified,
+      livenessSummary: res.livenessSummary,
+    };
   };
 
   const uploadPhoto = async (base64: string, mimeType = 'image/jpeg'): Promise<string> => {
@@ -706,9 +792,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     <AppContext.Provider
       value={{
         isHydrating,
+        bootProgress,
+        bootStatus,
         isSyncing,
         apiBaseUrl,
         backendReachable,
+        authConfig,
         session,
         currentUser,
         discoverProfiles,
@@ -730,6 +819,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         refreshAll,
         requestOtp,
         completeOtpAuth,
+        startGoogleOAuth,
+        completeGoogleOAuthCode,
         completeGoogleAuth,
         updateCurrentUser,
         setOnboardingStage,

@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Image, Linking, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { BrandLogo } from '../components/BrandLogo';
 import { PrimaryButton, SecondaryButton } from '../components/Buttons';
+import { useApp } from '../store/AppContext';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
 import { useResponsive } from '../utils/responsive';
 
@@ -11,8 +12,22 @@ const HERO_IMAGE =
   'https://images.unsplash.com/photo-1529156069898-49953e39b3ac?w=900&q=80';
 
 export default function WelcomeScreen() {
+  const { isHydrating, session } = useApp();
   const { isShortDisplay, isTablet } = useResponsive();
   const heroHeight = isShortDisplay ? 220 : isTablet ? 340 : 280;
+
+  useEffect(() => {
+    if (isHydrating || !session) return;
+    if (session.onboardingStage === 'complete') {
+      router.replace('/(tabs)/discover');
+    } else if (session.onboardingStage === 2) {
+      router.replace('/onboarding/step2');
+    } else if (session.onboardingStage === 3) {
+      router.replace('/onboarding/step3');
+    } else {
+      router.replace('/onboarding/step1');
+    }
+  }, [isHydrating, session]);
 
   return (
     <ScreenContainer scroll constrainFormWidth>

@@ -16,7 +16,15 @@ import { getDefaultApiBaseUrl, normalizeBaseUrl } from '../config/apiConfig';
 export interface OtpRequestResult {
   success: boolean;
   message: string;
+  delivery?: 'email' | 'dev';
   devOtp?: string;
+}
+
+export interface BackendAuthConfig {
+  googleOAuthEnabled: boolean;
+  emailDeliveryConfigured: boolean;
+  emailProvider: string;
+  allowDevOtp: boolean;
 }
 
 export interface MessageSendValidation {
@@ -135,7 +143,15 @@ async function request<T>(
 }
 
 export const api = {
-  checkHealth: () => request<{ ok: boolean; service: string }>('/health', { timeoutMs: 4000 }),
+  checkHealth: () =>
+    request<{
+      ok: boolean;
+      service: string;
+      stack?: Record<string, unknown>;
+    }>('/health', { timeoutMs: 8000 }),
+
+  getAuthConfig: () =>
+    request<BackendAuthConfig>('/api/auth/config', { timeoutMs: 6000 }),
 
   requestOtp: (provider: Extract<AuthProvider, 'phone' | 'email'>, contact: string) =>
     request<OtpRequestResult>('/api/auth/request-otp', {
@@ -156,6 +172,23 @@ export const api = {
     }>('/api/auth/verify-otp', {
       method: 'POST',
       body: { provider, contact, code, isSignIn },
+    }),
+
+  startGoogleOAuth: (mode: 'signin' | 'signup', redirectUri: string) => {
+    const qs = new URLSearchParams({ mode, redirectUri }).toString();
+    return request<{ authUrl: string; callbackUrl: string }>(
+      `/api/auth/google/start?${qs}`,
+    );
+  },
+
+  exchangeGoogleCode: (code: string) =>
+    request<{
+      session: AuthSession;
+      user: UserProfile;
+      safetySettings: SafetySettings;
+    }>('/api/auth/google/exchange', {
+      method: 'POST',
+      body: { code },
     }),
 
   signInWithGoogle: (email: string, firstName: string, isSignIn: boolean) =>
@@ -191,11 +224,22 @@ export const api = {
       { method: 'PATCH', token, body: patch },
     ),
 
-  verifySelfie: (token: string) =>
-    request<{ verified: boolean; user: UserProfile; onboardingStage: OnboardingStage }>(
-      '/api/profile/verify',
-      { method: 'POST', token },
-    ),
+  verifySelfie: (token: string, livenessChecks?: string[]) =>
+    request<{
+      verified: boolean;
+      livenessSummary?: {
+        gender: string;
+        age: number;
+        ageConfirmed18Plus: boolean;
+        checksPassed: string[];
+      };
+      user: UserProfile;
+      onboardingStage: OnboardingStage;
+    }>('/api/profile/verify', {
+      method: 'POST',
+      token,
+      body: livenessChecks ? { livenessChecks } : undefined,
+    }),
 
   updateSafetySettings: (token: string, patch: Partial<SafetySettings>) =>
     request<{ safetySettings: SafetySettings }>('/api/settings/safety', {

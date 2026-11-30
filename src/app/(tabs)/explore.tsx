@@ -25,6 +25,7 @@ import { useApp } from '../../store/AppContext';
 import { Hangout, HangoutCategory, NearbyStory } from '../../types/models';
 import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 import { useResponsive } from '../../utils/responsive';
+import { INPUT_LIMITS, sanitizeLimitedText } from '../../utils/inputValidation';
 
 const CATEGORIES: HangoutCategory[] = [
   'All plans',
@@ -342,9 +343,12 @@ export default function ExploreScreen() {
             />
             <TextInput
               value={storyCaption}
-              onChangeText={setStoryCaption}
+              onChangeText={(t) =>
+                setStoryCaption(sanitizeLimitedText(t, INPUT_LIMITS.storyCaption))
+              }
               placeholder="What's happening nearby? (e.g. Chai at Sector 17)"
               placeholderTextColor={Colors.textMuted}
+              maxLength={INPUT_LIMITS.storyCaption}
               style={styles.captionInput}
             />
             <View style={styles.actionsRow}>

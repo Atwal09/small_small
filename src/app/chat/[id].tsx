@@ -18,6 +18,7 @@ import { useApp } from '../../store/AppContext';
 import { validateMessageAllowance } from '../../services/api';
 import { FREE_MESSAGES_PER_CONVERSATION_LIMIT } from '../../types/models';
 import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
+import { INPUT_LIMITS, sanitizeLimitedText } from '../../utils/inputValidation';
 
 export default function ChatConversationScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -231,10 +232,12 @@ export default function ChatConversationScreen() {
         <TextInput
           value={draft}
           onChangeText={(text) => {
-            setDraft(text);
-            emitTyping(conversation.participant.id, conversation.id, text.length > 0);
+            const cleaned = sanitizeLimitedText(text, INPUT_LIMITS.chatMessage);
+            setDraft(cleaned);
+            emitTyping(conversation.participant.id, conversation.id, cleaned.length > 0);
           }}
           editable={allowance.allowed && !sending}
+          maxLength={INPUT_LIMITS.chatMessage}
           placeholder={
             allowance.allowed
               ? `Message ${conversation.participant.firstName}...`

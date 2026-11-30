@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Image,
   Modal,
   Pressable,
   StyleSheet,
@@ -12,7 +11,6 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { LinearGradient } from 'expo-linear-gradient';
 import { ScreenContainer } from '../../components/ScreenContainer';
 import { BrandLogo } from '../../components/BrandLogo';
 import {
@@ -21,9 +19,15 @@ import {
   SecondaryButton,
   SelectableChip,
 } from '../../components/Buttons';
+import {
+  DiscoverSwipeDeck,
+  DiscoverSwipeDeckHandle,
+} from '../../components/DiscoverSwipeDeck';
+import { DiscoverTutorialOverlay } from '../../components/DiscoverTutorialOverlay';
 import { VerifiedBadge } from '../../components/VerifiedBadge';
+import { secureStorage } from '../../services/secureStorage';
 import { useApp } from '../../store/AppContext';
-import { IntentOption } from '../../types/models';
+import { IntentOption, UserProfile } from '../../types/models';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 import { useResponsive } from '../../utils/responsive';
 
@@ -31,6 +35,7 @@ export default function DiscoverScreen() {
   const {
     isSyncing,
     backendReachable,
+    session,
     currentUser,
     discoverProfiles,
     canRewind,
@@ -47,14 +52,37 @@ export default function DiscoverScreen() {
 
   const { discoverCardHeight, isTablet, formMaxWidth } = useResponsive();
   const [filtersVisible, setFiltersVisible] = useState(false);
+  const [tutorialVisible, setTutorialVisible] = useState(false);
+  const deckRef = useRef<DiscoverSwipeDeckHandle>(null);
 
   const activeProfile = discoverProfiles[0];
 
-  const openExpanded = () => {
-    if (!activeProfile) return;
+  useEffect(() => {
+    const uid = session?.userId;
+    if (!uid) return;
+    let mounted = true;
+    secureStorage.getDiscoverTutorialSeen(uid).then((seen) => {
+      if (mounted && !seen) {
+        setTutorialVisible(true);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [session?.userId]);
+
+  const handleDismissTutorial = () => {
+    setTutorialVisible(false);
+    if (session?.userId) {
+      void secureStorage.setDiscoverTutorialSeen(session.userId, true);
+    }
+  };
+
+  const openExpanded = (profile: UserProfile = activeProfile) => {
+    if (!profile) return;
     router.push({
       pathname: '/profile/[id]',
-      params: { id: activeProfile.id },
+      params: { id: profile.id },
     });
   };
 
@@ -84,12 +112,20 @@ export default function DiscoverScreen() {
           </Text>
         </Pressable>
 
-        <IconCircleButton
-          icon={<Ionicons name="options-outline" size={20} color={Colors.textPrimary} />}
-          onPress={() => setFiltersVisible(true)}
-          accessibilityLabel="Discovery filters"
-          size={40}
-        />
+        <View style={styles.topActions}>
+          <IconCircleButton
+            icon={<Ionicons name="help-circle-outline" size={20} color={Colors.textSecondary} />}
+            onPress={() => setTutorialVisible(true)}
+            accessibilityLabel="Gesture guide"
+            size={38}
+          />
+          <IconCircleButton
+            icon={<Ionicons name="options-outline" size={20} color={Colors.textPrimary} />}
+            onPress={() => setFiltersVisible(true)}
+            accessibilityLabel="Discovery filters"
+            size={38}
+          />
+        </View>
       </View>
 
       {!backendReachable && (
@@ -117,73 +153,14 @@ export default function DiscoverScreen() {
           </View>
         ) : activeProfile ? (
           <>
-            <Pressable
-              onPress={openExpanded}
-              style={[styles.card, { height: discoverCardHeight }]}
-            >
-              <Image
-                source={{ uri: activeProfile.photos[0] }}
-                style={styles.cardImage}
-                resizeMode="cover"
-              />
-
-              <View style={styles.cardTopBadges}>
-                <View style={styles.intentPill}>
-                  <Text style={styles.intentPillText}>
-                    {activeProfile.openTo.join(' & ')}
-                  </Text>
-                </View>
-
-                {activeProfile.isVerified && <VerifiedBadge />}
-              </View>
-
-              <LinearGradient
-                colors={[Colors.cardOverlayStart, Colors.cardOverlayEnd]}
-                style={styles.cardGradient}
-              >
-                <View style={styles.cardNameRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.cardName}>
-                      {activeProfile.firstName}, {activeProfile.age}
-                    </Text>
-                    <View style={styles.distanceRow}>
-                      <Ionicons
-                        name="navigate-outline"
-                        size={13}
-                        color={Colors.surface}
-                      />
-                      <Text style={styles.distanceText}>
-                        {activeProfile.neighborhood || activeProfile.city}
-                        {activeProfile.distanceKm !== undefined
-                          ? ` · ${activeProfile.distanceKm} km away`
-                          : ''}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <IconCircleButton
-                    icon={<Ionicons name="chevron-up" size={20} color={Colors.surface} />}
-                    onPress={openExpanded}
-                    accessibilityLabel="Expand profile"
-                    size={40}
-                    backgroundColor="rgba(255,255,255,0.22)"
-                    bordered={false}
-                  />
-                </View>
-
-                <Text style={styles.cardBio} numberOfLines={2}>
-                  {activeProfile.bio}
-                </Text>
-
-                <View style={styles.cardChips}>
-                  {activeProfile.interests.slice(0, 3).map((tag) => (
-                    <View key={tag} style={styles.darkChip}>
-                      <Text style={styles.darkChipText}>{tag}</Text>
-                    </View>
-                  ))}
-                </View>
-              </LinearGradient>
-            </Pressable>
+            <DiscoverSwipeDeck
+              ref={deckRef}
+              profiles={discoverProfiles}
+              cardHeight={discoverCardHeight}
+              onLike={(id) => void handleAction(() => likeProfile(id))}
+              onPass={(id) => void handleAction(() => passProfile(id))}
+              onOpenProfile={openExpanded}
+            />
 
             <View style={styles.actionsRow}>
               <IconCircleButton
@@ -196,14 +173,14 @@ export default function DiscoverScreen() {
               />
               <IconCircleButton
                 icon={<Ionicons name="close" size={28} color={Colors.textPrimary} />}
-                onPress={() => handleAction(() => passProfile(activeProfile.id))}
+                onPress={() => deckRef.current?.triggerPass()}
                 accessibilityLabel="Pass"
                 size={58}
                 elevated
               />
               <IconCircleButton
                 icon={<Ionicons name="heart" size={30} color={Colors.textOnPrimary} />}
-                onPress={() => handleAction(() => likeProfile(activeProfile.id))}
+                onPress={() => deckRef.current?.triggerLike()}
                 accessibilityLabel="Like"
                 size={66}
                 backgroundColor={Colors.accent}
@@ -218,7 +195,7 @@ export default function DiscoverScreen() {
                     color={Colors.textPrimary}
                   />
                 }
-                onPress={openExpanded}
+                onPress={() => deckRef.current?.triggerExpand()}
                 accessibilityLabel="Profile info"
                 size={48}
                 elevated
@@ -316,6 +293,12 @@ export default function DiscoverScreen() {
         </Pressable>
       </Modal>
 
+      {/* Interactive Gesture Onboarding Tutorial */}
+      <DiscoverTutorialOverlay
+        visible={tutorialVisible}
+        onFinish={handleDismissTutorial}
+      />
+
       {/* Mutual Match Modal */}
       <Modal
         visible={Boolean(lastMatchBanner)}
@@ -367,6 +350,11 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.sm,
     gap: Spacing.xs,
   },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   locationPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -402,86 +390,6 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     paddingBottom: Spacing.sm,
-  },
-  card: {
-    width: '100%',
-    borderRadius: Radii.xl,
-    overflow: 'hidden',
-    backgroundColor: Colors.surfaceTinted,
-    position: 'relative',
-    ...Shadows.elevated,
-  },
-  cardImage: {
-    width: '100%',
-    height: '100%',
-  },
-  cardTopBadges: {
-    position: 'absolute',
-    top: Spacing.md,
-    left: Spacing.md,
-    right: Spacing.md,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  intentPill: {
-    backgroundColor: Colors.translucentWhite,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 5,
-    borderRadius: Radii.pill,
-  },
-  intentPillText: {
-    ...Typography.captionBold,
-    color: Colors.textPrimary,
-  },
-  cardGradient: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    paddingTop: Spacing.xxl,
-    paddingHorizontal: Spacing.md,
-    paddingBottom: Spacing.md,
-  },
-  cardNameRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    marginBottom: Spacing.xs,
-  },
-  cardName: {
-    ...Typography.h1,
-    color: Colors.textOnPrimary,
-  },
-  distanceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    marginTop: 2,
-  },
-  distanceText: {
-    ...Typography.caption,
-    color: Colors.surface,
-  },
-  cardBio: {
-    ...Typography.body,
-    color: Colors.surface,
-    marginBottom: Spacing.sm,
-  },
-  cardChips: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.xs,
-  },
-  darkChip: {
-    backgroundColor: Colors.chipDarkBg,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 5,
-    borderRadius: Radii.pill,
-  },
-  darkChipText: {
-    ...Typography.captionBold,
-    color: Colors.textOnPrimary,
   },
   actionsRow: {
     flexDirection: 'row',

@@ -25,6 +25,12 @@ import {
 } from '../services/mockData';
 import { IntentOption } from '../types/models';
 import { Colors, Layout, Radii, Spacing, Typography } from '../theme/tokens';
+import {
+  INPUT_LIMITS,
+  sanitizeCity,
+  sanitizeLimitedText,
+  sanitizeName,
+} from '../utils/inputValidation';
 
 const ALL_INTERESTS = [...INTEREST_OPTIONS_PRIMARY, ...INTEREST_OPTIONS_MORE];
 
@@ -173,21 +179,34 @@ export default function EditProfileScreen() {
 
       <View style={styles.field}>
         <Text style={styles.label}>First name</Text>
-        <TextInput value={firstName} onChangeText={setFirstName} style={styles.input} />
+        <TextInput
+          value={firstName}
+          onChangeText={(t) => setFirstName(sanitizeName(t))}
+          maxLength={INPUT_LIMITS.firstName}
+          style={styles.input}
+        />
       </View>
 
       <View style={styles.field}>
         <Text style={styles.label}>City</Text>
-        <TextInput value={city} onChangeText={setCity} style={styles.input} />
+        <TextInput
+          value={city}
+          onChangeText={(t) => setCity(sanitizeCity(t))}
+          maxLength={INPUT_LIMITS.city}
+          style={styles.input}
+        />
       </View>
 
       <View style={styles.field}>
-        <Text style={styles.label}>About me</Text>
+        <Text style={styles.label}>
+          About me ({bio.length}/{INPUT_LIMITS.bio})
+        </Text>
         <TextInput
           value={bio}
-          onChangeText={setBio}
+          onChangeText={(t) => setBio(sanitizeLimitedText(t, INPUT_LIMITS.bio))}
           multiline
           numberOfLines={3}
+          maxLength={INPUT_LIMITS.bio}
           textAlignVertical="top"
           style={styles.textArea}
         />
@@ -196,17 +215,32 @@ export default function EditProfileScreen() {
       <View style={styles.twoCol}>
         <View style={{ flex: 1 }}>
           <Text style={styles.label}>Profession</Text>
-          <TextInput value={profession} onChangeText={setProfession} style={styles.input} />
+          <TextInput
+            value={profession}
+            onChangeText={(t) => setProfession(sanitizeLimitedText(t, INPUT_LIMITS.profession))}
+            maxLength={INPUT_LIMITS.profession}
+            style={styles.input}
+          />
         </View>
         <View style={{ flex: 1 }}>
           <Text style={styles.label}>Education</Text>
-          <TextInput value={education} onChangeText={setEducation} style={styles.input} />
+          <TextInput
+            value={education}
+            onChangeText={(t) => setEducation(sanitizeLimitedText(t, INPUT_LIMITS.education))}
+            maxLength={INPUT_LIMITS.education}
+            style={styles.input}
+          />
         </View>
       </View>
 
       <View style={styles.field}>
         <Text style={styles.label}>Height</Text>
-        <TextInput value={height} onChangeText={setHeight} style={styles.input} />
+        <TextInput
+          value={height}
+          onChangeText={(t) => setHeight(sanitizeLimitedText(t, INPUT_LIMITS.height))}
+          maxLength={INPUT_LIMITS.height}
+          style={styles.input}
+        />
       </View>
 
       <View style={styles.field}>

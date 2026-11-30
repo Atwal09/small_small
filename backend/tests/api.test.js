@@ -3,7 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { io: createClientSocket } = require('../../small_small/node_modules/socket.io-client');
+let createClientSocket;
+try {
+  ({ io: createClientSocket } = require('../../node_modules/socket.io-client'));
+} catch {
+  ({ io: createClientSocket } = require('../../small_small/node_modules/socket.io-client'));
+}
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'affordating-test-'));
 process.env.DB_FILE = path.join(tmpDir, 'db.json');
@@ -101,12 +106,21 @@ test('OTP registration, onboarding validation, and selfie verification', async (
   assert.equal(goodStep.status, 200);
   assert.equal(goodStep.data.user.firstName, 'Riya');
 
+  const verifyBad = await api('/api/profile/verify', {
+    method: 'POST',
+    token,
+    body: { livenessChecks: ['center', 'blink'] },
+  });
+  assert.equal(verifyBad.status, 400);
+
   const verifySelfie = await api('/api/profile/verify', {
     method: 'POST',
     token,
+    body: { livenessChecks: ['center', 'blink', 'left', 'right'] },
   });
   assert.equal(verifySelfie.status, 200);
   assert.equal(verifySelfie.data.verified, true);
+  assert.equal(verifySelfie.data.livenessSummary.ageConfirmed18Plus, true);
 });
 
 test('Enforces 7 free messages per user per non-matched conversation, then unlocks on mutual match + WebSocket push', async () => {

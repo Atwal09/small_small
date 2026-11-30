@@ -3,11 +3,13 @@ import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-nativ
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { IconCircleButton, PrimaryButton, SelectableChip } from '../components/Buttons';
 import { useApp } from '../store/AppContext';
 import { HangoutCategory } from '../types/models';
 import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
+import { formatDobInput, INPUT_LIMITS, sanitizeLimitedText } from '../utils/inputValidation';
 
 const HANGOUT_CATS: Exclude<HangoutCategory, 'All plans'>[] = [
   'Food & Coffee',
@@ -30,7 +32,34 @@ export default function CreateHangoutScreen() {
   const [coverImageUrl, setCoverImageUrl] = useState<string | undefined>(undefined);
   const [previewMode, setPreviewMode] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [detectingLoc, setDetectingLoc] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleUseCurrentLocation = async () => {
+    setDetectingLoc(true);
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (!perm.granted) return;
+      const pos =
+        (await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        }).catch(() => null)) || (await Location.getLastKnownPositionAsync());
+      if (!pos) return;
+      const places = await Location.reverseGeocodeAsync({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+      });
+      const p = places[0];
+      const label = [p?.name || p?.street, p?.district || p?.city]
+        .filter(Boolean)
+        .join(', ');
+      if (label) {
+        setLocation(sanitizeLimitedText(label, INPUT_LIMITS.hangoutLocation));
+      }
+    } finally {
+      setDetectingLoc(false);
+    }
+  };
 
   const handlePickCover = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -146,39 +175,57 @@ export default function CreateHangoutScreen() {
           </Pressable>
 
           <View style={styles.field}>
-            <Text style={styles.label}>Activity title</Text>
+            <Text style={styles.label}>
+              Activity title ({title.length}/{INPUT_LIMITS.hangoutTitle})
+            </Text>
             <TextInput
               value={title}
-              onChangeText={setTitle}
+              onChangeText={(t) => setTitle(sanitizeLimitedText(t, INPUT_LIMITS.hangoutTitle))}
               placeholder="Planning a walk this evening."
               placeholderTextColor={Colors.textMuted}
+              maxLength={INPUT_LIMITS.hangoutTitle}
               style={styles.input}
             />
           </View>
 
           <View style={styles.field}>
-            <Text style={styles.label}>Description</Text>
+            <Text style={styles.label}>
+              Description ({description.length}/{INPUT_LIMITS.hangoutDescription})
+            </Text>
             <TextInput
               value={description}
-              onChangeText={setDescription}
+              onChangeText={(t) =>
+                setDescription(sanitizeLimitedText(t, INPUT_LIMITS.hangoutDescription))
+              }
               placeholder="Heading to Sukhna Lake promenade around sunset for a brisk 4 km walk and lemon soda after."
               placeholderTextColor={Colors.textMuted}
               multiline
               numberOfLines={3}
+              maxLength={INPUT_LIMITS.hangoutDescription}
               textAlignVertical="top"
               style={styles.textArea}
             />
           </View>
 
           <View style={styles.field}>
-            <Text style={styles.label}>Location</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={styles.label}>Location</Text>
+              <Pressable onPress={handleUseCurrentLocation} disabled={detectingLoc}>
+                <Text style={[styles.previewText, { fontSize: 12, marginBottom: Spacing.xs }]}>
+                  {detectingLoc ? 'Locating...' : 'Use my GPS'}
+                </Text>
+              </Pressable>
+            </View>
             <View style={styles.iconInput}>
               <Ionicons name="location-outline" size={18} color={Colors.primary} />
               <TextInput
                 value={location}
-                onChangeText={setLocation}
+                onChangeText={(t) =>
+                  setLocation(sanitizeLimitedText(t, INPUT_LIMITS.hangoutLocation))
+                }
                 placeholder="Sukhna Lake, Sector 1"
                 placeholderTextColor={Colors.textMuted}
+                maxLength={INPUT_LIMITS.hangoutLocation}
                 style={styles.iconInner}
               />
             </View>
@@ -190,7 +237,10 @@ export default function CreateHangoutScreen() {
               <View style={styles.iconInput}>
                 <TextInput
                   value={dateLabel}
-                  onChangeText={setDateLabel}
+                  onChangeText={(t) => setDateLabel(formatDobInput(t))}
+                  placeholder="MM/DD/YYYY"
+                  keyboardType="number-pad"
+                  maxLength={INPUT_LIMITS.hangoutDate}
                   style={styles.iconInner}
                 />
                 <Ionicons
@@ -205,7 +255,11 @@ export default function CreateHangoutScreen() {
               <View style={styles.iconInput}>
                 <TextInput
                   value={timeLabel}
-                  onChangeText={setTimeLabel}
+                  onChangeText={(t) =>
+                    setTimeLabel(sanitizeLimitedText(t, INPUT_LIMITS.hangoutTime))
+                  }
+                  placeholder="05:30 PM"
+                  maxLength={INPUT_LIMITS.hangoutTime}
                   style={styles.iconInner}
                 />
                 <Ionicons

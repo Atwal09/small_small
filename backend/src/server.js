@@ -16,6 +16,7 @@ const { isRedisEnabled, closeRedis } = require('./services/redis');
 const { initJobs, closeJobs } = require('./services/jobs');
 const { isFcmConfigured } = require('./services/fcm');
 const { isS3Enabled, getMediaObject } = require('./services/storage');
+const { getMailProvider } = require('./services/mailer');
 const { asyncHandler } = require('./asyncHandler');
 
 const authRoutes = require('./routes/auth');
@@ -55,6 +56,9 @@ function createApp() {
         realtime: 'socket.io',
         pushNotifications: isFcmConfigured() ? 'fcm' : 'dev-log',
         mediaStorage: isS3Enabled() ? 's3' : 'db-media',
+        emailDelivery: getMailProvider(),
+        googleOAuth:
+          Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
       },
       timestamp: Date.now(),
     });

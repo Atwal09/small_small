@@ -13,6 +13,7 @@ import {
 } from '../../services/mockData';
 import { IntentOption } from '../../types/models';
 import { Colors, Layout, Radii, Spacing, Typography } from '../../theme/tokens';
+import { INPUT_LIMITS, sanitizeLimitedText } from '../../utils/inputValidation';
 
 export default function OnboardingStep2() {
   const { currentUser, updateCurrentUser, setOnboardingStage } = useApp();
@@ -86,15 +87,18 @@ export default function OnboardingStep2() {
 
       <View style={styles.sectionHeader}>
         <Text style={styles.label}>Short bio</Text>
-        <Text style={styles.optionalTag}>Optional</Text>
+        <Text style={styles.optionalTag}>
+          {bio.length}/{INPUT_LIMITS.bio} · Optional
+        </Text>
       </View>
       <TextInput
         value={bio}
-        onChangeText={setBio}
+        onChangeText={(t) => setBio(sanitizeLimitedText(t, INPUT_LIMITS.bio))}
         placeholder="Architect by day, filter coffee hunter by morning. Always up for sunset walks..."
         placeholderTextColor={Colors.textMuted}
         multiline
         numberOfLines={3}
+        maxLength={INPUT_LIMITS.bio}
         style={styles.textArea}
         textAlignVertical="top"
       />
@@ -156,9 +160,10 @@ export default function OnboardingStep2() {
           <Text style={styles.label}>Profession (Opt.)</Text>
           <TextInput
             value={profession}
-            onChangeText={setProfession}
+            onChangeText={(t) => setProfession(sanitizeLimitedText(t, INPUT_LIMITS.profession))}
             placeholder="UX Designer"
             placeholderTextColor={Colors.textMuted}
+            maxLength={INPUT_LIMITS.profession}
             style={styles.input}
           />
         </View>
@@ -166,9 +171,10 @@ export default function OnboardingStep2() {
           <Text style={styles.label}>Education (Opt.)</Text>
           <TextInput
             value={education}
-            onChangeText={setEducation}
+            onChangeText={(t) => setEducation(sanitizeLimitedText(t, INPUT_LIMITS.education))}
             placeholder="PU Chandigarh"
             placeholderTextColor={Colors.textMuted}
+            maxLength={INPUT_LIMITS.education}
             style={styles.input}
           />
         </View>
@@ -179,9 +185,10 @@ export default function OnboardingStep2() {
           <Text style={styles.label}>Height (Opt.)</Text>
           <TextInput
             value={height}
-            onChangeText={setHeight}
+            onChangeText={(t) => setHeight(sanitizeLimitedText(t, INPUT_LIMITS.height))}
             placeholder={"5' 6\""}
             placeholderTextColor={Colors.textMuted}
+            maxLength={INPUT_LIMITS.height}
             style={styles.input}
           />
         </View>

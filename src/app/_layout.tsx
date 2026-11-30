@@ -18,6 +18,7 @@ export default function RootLayout() {
           <Stack.Screen name="index" />
           <Stack.Screen name="welcome" />
           <Stack.Screen name="auth" />
+          <Stack.Screen name="auth-callback" />
           <Stack.Screen name="otp" />
           <Stack.Screen name="onboarding/step1" />
           <Stack.Screen name="onboarding/step2" />

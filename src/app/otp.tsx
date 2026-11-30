@@ -16,8 +16,8 @@ export default function OtpScreen() {
   }>();
   const { requestOtp, completeOtpAuth } = useApp();
 
-  const method = params.method === 'email' ? 'email' : 'phone';
-  const contact = params.contact ?? '+91 98765 43210';
+  const method = 'email' as const;
+  const contact = params.contact ?? '';
   const isSignIn = params.mode === 'signin';
 
   const [devCode, setDevCode] = useState<string | undefined>(params.devOtp);
@@ -110,9 +110,10 @@ export default function OtpScreen() {
         />
       </View>
 
-      <Text style={styles.title}>Enter 6-digit code</Text>
+      <Text style={styles.title}>Check your email</Text>
       <Text style={styles.subtitle}>
-        Sent to <Text style={styles.contactBold}>{contact}</Text>
+        Enter the 6-digit code sent to{' '}
+        <Text style={styles.contactBold}>{contact}</Text>
       </Text>
 
       <View style={styles.otpRow}>
@@ -148,9 +149,7 @@ export default function OtpScreen() {
         </Pressable>
 
         <Pressable onPress={() => router.back()}>
-          <Text style={styles.changeLink}>
-            {method === 'phone' ? 'Change number' : 'Change email'}
-          </Text>
+          <Text style={styles.changeLink}>Change email</Text>
         </Pressable>
       </View>
 
@@ -164,7 +163,14 @@ export default function OtpScreen() {
             Dev OTP code: <Text style={{ fontWeight: '700' }}>{devCode}</Text> (tap to autofill)
           </Text>
         </Pressable>
-      ) : null}
+      ) : (
+        <View style={styles.devCodeBanner}>
+          <Ionicons name="mail-outline" size={15} color={Colors.primary} />
+          <Text style={styles.devCodeText}>
+            Check your inbox or spam folder for the 6-digit email code.
+          </Text>
+        </View>
+      )}
 
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
@@ -174,6 +180,7 @@ export default function OtpScreen() {
         title="Verify & Continue"
         onPress={handleVerify}
         loading={loading}
+        disabled={digits.join('').length !== 6}
         style={styles.bottomCta}
       />
     </ScreenContainer>

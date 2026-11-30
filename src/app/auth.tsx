@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Linking as RNLinking,
   Modal,
   Pressable,
   StyleSheet,
@@ -7,6 +8,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import * as ExpoLinking from 'expo-linking';
 import { router, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { ScreenContainer } from '../components/ScreenContainer';
@@ -19,6 +21,7 @@ import { SegmentedControl } from '../components/SegmentedControl';
 import { useApp } from '../store/AppContext';
 import { OnboardingStage } from '../types/models';
 import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
+import { INPUT_LIMITS, isValidEmail, sanitizeEmail } from '../utils/inputValidation';
 
 function routeAfterAuth(stage: OnboardingStage) {
   if (stage === 'complete') return '/(tabs)/discover';
@@ -30,20 +33,21 @@ function routeAfterAuth(stage: OnboardingStage) {
 export default function AuthScreen() {
   const params = useLocalSearchParams<{ mode?: string }>();
   const {
+    session,
+    authConfig,
     apiBaseUrl,
     setApiBaseUrl,
     requestOtp,
-    completeGoogleAuth,
+    startGoogleOAuth,
+    completeGoogleOAuthCode,
   } = useApp();
 
   const [mode, setMode] = useState<'signup' | 'signin'>(
     params.mode === 'signin' ? 'signin' : 'signup',
   );
-  const [method, setMethod] = useState<'phone' | 'email'>('phone');
-  const [countryCode, setCountryCode] = useState('+91');
-  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [serverModalVisible, setServerModalVisible] = useState(false);
@@ -52,44 +56,82 @@ export default function AuthScreen() {
 
   const isSignIn = mode === 'signin';
 
+  useEffect(() => {
+    if (session) {
+      router.replace(routeAfterAuth(session.onboardingStage));
+    }
+  }, [session]);
+
+  const handleOAuthUrl = useCallback(
+    async (incomingUrl: string | null) => {
+      if (!incomingUrl) return;
+      const parsed = ExpoLinking.parse(incomingUrl);
+      if (parsed.path !== 'auth-callback' && !incomingUrl.includes('auth-callback')) {
+        return;
+      }
+      const codeParam = parsed.queryParams?.code;
+      const errParam = parsed.queryParams?.error;
+      if (typeof errParam === 'string' && errParam) {
+        setGoogleLoading(false);
+        setError(decodeURIComponent(errParam));
+        return;
+      }
+      if (typeof codeParam === 'string' && codeParam) {
+        setGoogleLoading(true);
+        setError(null);
+        try {
+          const nextSession = await completeGoogleOAuthCode(codeParam);
+          router.replace(routeAfterAuth(nextSession.onboardingStage));
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Could not complete Google sign-in.',
+          );
+        } finally {
+          setGoogleLoading(false);
+        }
+      }
+    },
+    [completeGoogleOAuthCode],
+  );
+
+  useEffect(() => {
+    const sub = ExpoLinking.addEventListener('url', ({ url }) => {
+      void handleOAuthUrl(url);
+    });
+    return () => sub.remove();
+  }, [handleOAuthUrl]);
+
   const handleGoogle = async () => {
     setError(null);
-    setLoading(true);
+    setGoogleLoading(true);
     try {
-      const targetEmail =
-        method === 'email' && email.includes('@')
-          ? email.trim()
-          : 'ananya.sharma@gmail.com';
-      const session = await completeGoogleAuth(isSignIn, targetEmail, 'Ananya');
-      router.replace(routeAfterAuth(session.onboardingStage));
+      const redirectUri = ExpoLinking.createURL('auth-callback');
+      const { authUrl } = await startGoogleOAuth(isSignIn, redirectUri);
+      await RNLinking.openURL(authUrl);
     } catch (err) {
+      setGoogleLoading(false);
       setError(
         err instanceof Error
           ? err.message
-          : 'Could not complete Google sign-in. Please try again.',
+          : 'Google Sign-In is currently unavailable. Try Email OTP below.',
       );
-    } finally {
-      setLoading(false);
     }
   };
 
   const handleSendOtp = async () => {
     setError(null);
-    const contact =
-      method === 'phone' ? `${countryCode} ${phone.trim()}` : email.trim();
+    const cleanedEmail = sanitizeEmail(email).toLowerCase();
 
-    if (method === 'phone' && phone.replace(/\D/g, '').length < 7) {
-      setError('Please enter a valid mobile number.');
-      return;
-    }
-    if (method === 'email' && !email.includes('@')) {
-      setError('Please enter a valid email address.');
+    if (!isValidEmail(cleanedEmail)) {
+      setError('Please enter a valid email address (e.g. name@example.com).');
       return;
     }
 
     setLoading(true);
     try {
-      const res = await requestOtp(method, contact);
+      const res = await requestOtp('email', cleanedEmail);
       if (!res.success) {
         setError(res.message);
         return;
@@ -97,8 +139,8 @@ export default function AuthScreen() {
       router.push({
         pathname: '/otp',
         params: {
-          method,
-          contact,
+          method: 'email',
+          contact: cleanedEmail,
           mode,
           ...(res.devOtp ? { devOtp: res.devOtp } : {}),
         },
@@ -107,7 +149,7 @@ export default function AuthScreen() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Unable to send verification code. Please check your server URL.',
+          : 'Unable to send email verification code. Please check your connection.',
       );
     } finally {
       setLoading(false);
@@ -119,8 +161,8 @@ export default function AuthScreen() {
     const ok = await setApiBaseUrl(serverDraft);
     setServerStatus(
       ok
-        ? 'Connected to Affordating Node.js backend!'
-        : 'Server unreachable at this URL. Verify Node backend is running and on the same Wi-Fi.',
+        ? 'Connected to Affordating backend!'
+        : 'Server unreachable at this URL. Check that the backend is online.',
     );
     if (ok) {
       setError(null);
@@ -164,112 +206,66 @@ export default function AuthScreen() {
         </Text>
         <Text style={styles.subtitle}>
           {isSignIn
-            ? 'Sign in with Google, phone, or email to pick up where you left off.'
-            : "Choose how you'd like to get started. Your contact info stays private."}
+            ? 'Continue with Google or verify with your email to jump right back in.'
+            : 'Verify with Google or your email address. Phone verification is disabled for now.'}
         </Text>
       </View>
 
       <SecondaryButton
-        title="Continue with Google"
+        title={googleLoading ? 'Opening Google...' : 'Continue with Google'}
         onPress={handleGoogle}
-        disabled={loading}
-        leftIcon={
-          <Ionicons name="person-circle-outline" size={20} color={Colors.primary} />
-        }
+        disabled={loading || googleLoading}
+        leftIcon={<Ionicons name="logo-google" size={18} color={Colors.primary} />}
       />
+
+      {authConfig && !authConfig.googleOAuthEnabled ? (
+        <Text style={styles.configNote}>
+          Google OAuth awaits server Client ID & Secret. Email OTP works immediately below.
+        </Text>
+      ) : null}
 
       <View style={styles.dividerRow}>
         <View style={styles.dividerLine} />
-        <Text style={styles.dividerText}>or use phone or email</Text>
+        <Text style={styles.dividerText}>or verify with email OTP</Text>
         <View style={styles.dividerLine} />
       </View>
 
-      <View style={styles.methodRow}>
-        <Pressable
-          onPress={() => {
-            setMethod('phone');
-            setError(null);
-          }}
-          style={[
-            styles.methodPill,
-            method === 'phone' ? styles.methodPillActive : styles.methodPillInactive,
-          ]}
-        >
-          <Text
-            style={[
-              styles.methodText,
-              method === 'phone' ? styles.methodTextActive : styles.methodTextInactive,
-            ]}
-          >
-            Phone number
-          </Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => {
-            setMethod('email');
-            setError(null);
-          }}
-          style={[
-            styles.methodPill,
-            method === 'email' ? styles.methodPillActive : styles.methodPillInactive,
-          ]}
-        >
-          <Text
-            style={[
-              styles.methodText,
-              method === 'email' ? styles.methodTextActive : styles.methodTextInactive,
-            ]}
-          >
-            Email address
-          </Text>
-        </Pressable>
-      </View>
-
-      {method === 'phone' ? (
-        <View style={styles.fieldGroup}>
-          <Text style={styles.fieldLabel}>Mobile number</Text>
-          <View style={styles.phoneRow}>
-            <TextInput
-              value={countryCode}
-              onChangeText={setCountryCode}
-              style={styles.countryInput}
-              keyboardType="phone-pad"
-              maxLength={5}
-            />
-            <TextInput
-              value={phone}
-              onChangeText={setPhone}
-              placeholder="98765 43210"
-              placeholderTextColor={Colors.textMuted}
-              keyboardType="phone-pad"
-              style={styles.mainInput}
-            />
-          </View>
-          <Text style={styles.helperText}>We’ll text a 6-digit verification code.</Text>
-        </View>
-      ) : (
-        <View style={styles.fieldGroup}>
+      <View style={styles.fieldGroup}>
+        <View style={styles.labelRow}>
           <Text style={styles.fieldLabel}>Email address</Text>
-          <TextInput
-            value={email}
-            onChangeText={setEmail}
-            placeholder="ananya.sharma@gmail.com"
-            placeholderTextColor={Colors.textMuted}
-            keyboardType="email-address"
-            autoCapitalize="none"
-            style={styles.mainInput}
-          />
-          <Text style={styles.helperText}>We’ll email a 6-digit verification code.</Text>
+          <Text style={styles.charCount}>
+            {email.length}/{INPUT_LIMITS.email}
+          </Text>
         </View>
-      )}
+        <TextInput
+          value={email}
+          onChangeText={(text) => {
+            setEmail(sanitizeEmail(text));
+            if (error) setError(null);
+          }}
+          placeholder="you@example.com"
+          placeholderTextColor={Colors.textMuted}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
+          maxLength={INPUT_LIMITS.email}
+          returnKeyType="send"
+          onSubmitEditing={handleSendOtp}
+          style={styles.mainInput}
+        />
+        <Text style={styles.helperText}>
+          We’ll send a 6-digit verification code to your email inbox.
+        </Text>
+      </View>
 
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
       <PrimaryButton
-        title="Send OTP Code"
+        title="Send Email Code"
         onPress={handleSendOtp}
         loading={loading}
+        disabled={googleLoading || !isValidEmail(email)}
         style={{ marginTop: Spacing.md }}
       />
 
@@ -300,15 +296,16 @@ export default function AuthScreen() {
           <Pressable style={styles.modalCard} onPress={() => {}}>
             <Text style={styles.modalTitle}>Backend Server URL</Text>
             <Text style={styles.modalSub}>
-              Enter your Node.js server URL (e.g. http://192.168.1.10:8787 on Wi-Fi or your deployed URL).
+              Enter your Node.js server URL (e.g. https://affordating.workforme.space).
             </Text>
             <TextInput
               value={serverDraft}
-              onChangeText={setServerDraft}
-              placeholder="http://192.168.1.10:8787"
+              onChangeText={(v) => setServerDraft(v.trim().slice(0, 180))}
+              placeholder="https://affordating.workforme.space"
               placeholderTextColor={Colors.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
+              maxLength={180}
               style={styles.modalInput}
             />
             {serverStatus ? (
@@ -360,6 +357,12 @@ const styles = StyleSheet.create({
     ...Typography.body,
     color: Colors.textSecondary,
   },
+  configNote: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+    textAlign: 'center',
+    marginTop: Spacing.xs,
+  },
   dividerRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -375,61 +378,24 @@ const styles = StyleSheet.create({
     ...Typography.caption,
     color: Colors.textSecondary,
   },
-  methodRow: {
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    marginBottom: Spacing.md,
-  },
-  methodPill: {
-    minHeight: 40,
-    paddingHorizontal: Spacing.md,
-    borderRadius: Radii.pill,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-  },
-  methodPillActive: {
-    backgroundColor: Colors.primary,
-    borderColor: Colors.primary,
-  },
-  methodPillInactive: {
-    backgroundColor: Colors.surface,
-    borderColor: Colors.border,
-  },
-  methodText: {
-    ...Typography.label,
-  },
-  methodTextActive: {
-    color: Colors.textOnPrimary,
-  },
-  methodTextInactive: {
-    color: Colors.textPrimary,
-  },
   fieldGroup: {
     marginBottom: Spacing.sm,
+  },
+  labelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: Spacing.xs,
   },
   fieldLabel: {
     ...Typography.label,
     color: Colors.textPrimary,
-    marginBottom: Spacing.xs,
   },
-  phoneRow: {
-    flexDirection: 'row',
-    gap: Spacing.xs,
-  },
-  countryInput: {
-    width: 72,
-    minHeight: Layout.minTouchTarget,
-    backgroundColor: Colors.surface,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    borderRadius: Radii.md,
-    textAlign: 'center',
-    ...Typography.bodyMedium,
-    color: Colors.textPrimary,
+  charCount: {
+    ...Typography.caption,
+    color: Colors.textMuted,
   },
   mainInput: {
-    flex: 1,
     minHeight: Layout.minTouchTarget,
     backgroundColor: Colors.surface,
     borderWidth: 1,
