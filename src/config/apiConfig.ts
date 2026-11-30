@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 
 const DEFAULT_PORT = 8787;
-const PRODUCTION_API_URL = 'https://api.workforme.space';
+const PRODUCTION_API_URL = 'https://affordating.workforme.space';
 
 export function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
@@ -14,7 +14,7 @@ export function normalizeBaseUrl(rawUrl: string): string {
  * Resolves the Node.js backend base URL:
  * 1. EXPO_PUBLIC_API_URL if injected at build time (e.g. EAS Build)
  * 2. Metro/Expo Go host IP when running locally in dev
- * 3. Deployed production domain (https://api.workforme.space) for standalone APKs
+ * 3. Deployed production domain (https://affordating.workforme.space) for standalone APKs
  */
 export function getDefaultApiBaseUrl(): string {
   const envUrl = process.env.EXPO_PUBLIC_API_URL;
