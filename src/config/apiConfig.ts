@@ -1,7 +1,7 @@
-import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 
 const DEFAULT_PORT = 8787;
+const PRODUCTION_API_URL = 'https://api.workforme.space';
 
 export function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
@@ -11,10 +11,10 @@ export function normalizeBaseUrl(rawUrl: string): string {
 }
 
 /**
- * Resolves the Node.js backend base URL without requiring rebuilds:
- * 1. EXPO_PUBLIC_API_URL if injected at build time
- * 2. Metro/Expo Go host IP when running wirelessly on LAN
- * 3. Android emulator host loopback (10.0.2.2) or localhost
+ * Resolves the Node.js backend base URL:
+ * 1. EXPO_PUBLIC_API_URL if injected at build time (e.g. EAS Build)
+ * 2. Metro/Expo Go host IP when running locally in dev
+ * 3. Deployed production domain (https://api.workforme.space) for standalone APKs
  */
 export function getDefaultApiBaseUrl(): string {
   const envUrl = process.env.EXPO_PUBLIC_API_URL;
@@ -30,11 +30,7 @@ export function getDefaultApiBaseUrl(): string {
     }
   }
 
-  if (Platform.OS === 'android') {
-    return `http://10.0.2.2:${DEFAULT_PORT}`;
-  }
-
-  return `http://localhost:${DEFAULT_PORT}`;
+  return PRODUCTION_API_URL;
 }
 
 export function getWebSocketUrl(baseUrl: string, token: string): string {
