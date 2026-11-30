@@ -5,7 +5,7 @@ const { requireAuth } = require('../auth');
 const { toPublicUser, serializeConversation } = require('../serializers');
 const { emitToUser } = require('../realtime');
 const { enqueuePushNotification } = require('../services/jobs');
-const { cacheDel, cacheGetJson, cacheSetJson } = require('../services/redis');
+const { cacheDelPrefix, cacheGetJson, cacheSetJson } = require('../services/redis');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
@@ -142,7 +142,7 @@ router.post(
 
     await store.addLike(meId, targetUserId);
     await store.removePass(meId, targetUserId);
-    await cacheDel(`discover:${meId}:15:20:35:All:false`);
+    await cacheDelPrefix(`discover:${meId}:`);
 
     const theyLikedMe = await store.hasLike(targetUserId, meId);
     if (theyLikedMe) {
@@ -153,6 +153,12 @@ router.post(
         conversation: await serializeConversation(store, conv, meId, req),
       });
     }
+
+    await enqueuePushNotification(targetUserId, {
+      title: 'Someone liked you!',
+      body: `${req.user.firstName || 'Someone nearby'} liked your profile on Affordating.`,
+      data: { type: 'like', fromUserId: meId },
+    });
 
     res.json({ matched: false });
   }),
@@ -167,6 +173,7 @@ router.post(
       return res.status(400).json({ error: 'targetUserId is required.' });
     }
     await getStore().addPass(req.user.id, targetUserId);
+    await cacheDelPrefix(`discover:${req.user.id}:`);
     res.json({ ok: true });
   }),
 );
@@ -182,6 +189,7 @@ router.post(
       return res.status(400).json({ error: 'No recent pass to rewind.' });
     }
 
+    await cacheDelPrefix(`discover:${meId}:`);
     const [user, canRewind] = await Promise.all([
       store.getUserById(popped.toUserId),
       store.hasAnyPass(meId),

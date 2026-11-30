@@ -3,6 +3,7 @@ const express = require('express');
 const { getStore } = require('../db');
 const { requireAuth } = require('../auth');
 const { toPublicUser } = require('../serializers');
+const { cacheDelPrefix } = require('../services/redis');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
@@ -31,6 +32,10 @@ router.post(
       return res.status(400).json({ error: 'Invalid target user.' });
     }
     await getStore().addBlock(req.user.id, targetUserId);
+    await Promise.all([
+      cacheDelPrefix(`discover:${req.user.id}:`),
+      cacheDelPrefix(`discover:${targetUserId}:`),
+    ]);
     res.json({ ok: true });
   }),
 );
@@ -41,6 +46,10 @@ router.post(
   asyncHandler(async (req, res) => {
     const { targetUserId } = req.body || {};
     await getStore().removeBlock(req.user.id, targetUserId);
+    await Promise.all([
+      cacheDelPrefix(`discover:${req.user.id}:`),
+      cacheDelPrefix(`discover:${targetUserId}:`),
+    ]);
     res.json({ ok: true });
   }),
 );

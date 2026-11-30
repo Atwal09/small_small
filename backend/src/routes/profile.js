@@ -2,7 +2,7 @@ const express = require('express');
 const { getStore } = require('../db');
 const { requireAuth } = require('../auth');
 const { toPublicUser } = require('../serializers');
-const { cacheDel } = require('../services/redis');
+const { cacheDelPrefix } = require('../services/redis');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
@@ -76,6 +76,7 @@ router.patch(
     }
 
     const updated = await getStore().updateUser(req.user.id, patch);
+    await cacheDelPrefix('discover:');
 
     res.json({
       user: toPublicUser(updated, updated.id, req),

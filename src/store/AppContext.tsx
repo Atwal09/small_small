@@ -8,6 +8,12 @@ import React, {
   useState,
 } from 'react';
 import { io, Socket } from 'socket.io-client';
+import { addNotificationResponseReceivedListener } from 'expo-notifications';
+import { router } from 'expo-router';
+import {
+  registerForPushNotificationsAsync,
+  ensureNotificationHandler,
+} from '../services/notifications';
 import {
   AuthProvider,
   AuthSession,
@@ -782,6 +788,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [session],
   );
+
+  // Automatic push token registration + tap routing when authenticated
+  useEffect(() => {
+    ensureNotificationHandler();
+    if (!session?.token || session.onboardingStage !== 'complete') return;
+
+    let cancelled = false;
+    void (async () => {
+      const { token, platform } = await registerForPushNotificationsAsync();
+      if (!cancelled && token) {
+        await api.registerPushToken(session.token, token, platform).catch(() => {});
+      }
+    })();
+
+    const sub = addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as
+        | { type?: string; conversationId?: string }
+        | undefined;
+      if (data?.conversationId) {
+        router.push({ pathname: '/chat/[id]', params: { id: String(data.conversationId) } });
+      } else if (data?.type === 'like' || data?.type === 'match') {
+        router.push('/(tabs)/connections');
+      } else if (data?.type === 'hangout_request' || data?.type === 'hangout_decision') {
+        router.push('/(tabs)/explore');
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      sub.remove();
+    };
+  }, [session?.token, session?.onboardingStage]);
 
   const blockedUserIds = useMemo(
     () => blockedUsers.map((u) => u.id),

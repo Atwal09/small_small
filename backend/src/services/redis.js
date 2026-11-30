@@ -1,6 +1,7 @@
 const Redis = require('ioredis');
 
 let client = null;
+const extraConnections = new Set();
 const memoryCache = new Map();
 const memoryRateLimits = new Map();
 
@@ -8,13 +9,37 @@ function isRedisEnabled() {
   return Boolean(process.env.REDIS_URL);
 }
 
+function buildRedisOptions(url, overrides = {}) {
+  const isTls = String(url || '').startsWith('rediss://');
+  return {
+    maxRetriesPerRequest: null,
+    enableReadyCheck: true,
+    lazyConnect: false,
+    ...(isTls ? { tls: { rejectUnauthorized: false } } : {}),
+    ...overrides,
+  };
+}
+
+function createRedisConnection(overrides = {}) {
+  if (!process.env.REDIS_URL) return null;
+  const conn = new Redis(
+    process.env.REDIS_URL,
+    buildRedisOptions(process.env.REDIS_URL, overrides),
+  );
+  conn.on('error', (err) => {
+    console.warn('[Redis] Connection warning:', err.message);
+  });
+  extraConnections.add(conn);
+  return conn;
+}
+
 function getRedisClient() {
   if (!process.env.REDIS_URL) return null;
   if (!client) {
-    client = new Redis(process.env.REDIS_URL, {
-      maxRetriesPerRequest: null,
-      enableReadyCheck: true,
-    });
+    client = new Redis(
+      process.env.REDIS_URL,
+      buildRedisOptions(process.env.REDIS_URL),
+    );
     client.on('error', (err) => {
       console.warn('[Redis] Connection warning:', err.message);
     });
@@ -22,11 +47,19 @@ function getRedisClient() {
   return client;
 }
 
+function isRedisReady(redis) {
+  return Boolean(redis && redis.status === 'ready');
+}
+
 async function cacheGetJson(key) {
   const redis = getRedisClient();
-  if (redis) {
-    const raw = await redis.get(key);
-    return raw ? JSON.parse(raw) : null;
+  if (isRedisReady(redis)) {
+    try {
+      const raw = await redis.get(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      // Fallback cleanly to memory cache
+    }
   }
   const entry = memoryCache.get(key);
   if (!entry) return null;
@@ -39,9 +72,13 @@ async function cacheGetJson(key) {
 
 async function cacheSetJson(key, value, ttlSeconds = 60) {
   const redis = getRedisClient();
-  if (redis) {
-    await redis.set(key, JSON.stringify(value), 'EX', ttlSeconds);
-    return;
+  if (isRedisReady(redis)) {
+    try {
+      await redis.set(key, JSON.stringify(value), 'EX', ttlSeconds);
+      return;
+    } catch {
+      // Fallback cleanly to memory cache
+    }
   }
   memoryCache.set(key, {
     value,
@@ -50,25 +87,60 @@ async function cacheSetJson(key, value, ttlSeconds = 60) {
 }
 
 async function cacheDel(key) {
-  const redis = getRedisClient();
-  if (redis) {
-    await redis.del(key);
-    return;
-  }
   memoryCache.delete(key);
+  const redis = getRedisClient();
+  if (isRedisReady(redis)) {
+    await redis.del(key).catch(() => {});
+  }
+}
+
+async function cacheDelPrefix(prefix) {
+  for (const key of memoryCache.keys()) {
+    if (key.startsWith(prefix)) {
+      memoryCache.delete(key);
+    }
+  }
+  const redis = getRedisClient();
+  if (!isRedisReady(redis)) return;
+
+  try {
+    let cursor = '0';
+    do {
+      const [nextCursor, keys] = await redis.scan(
+        cursor,
+        'MATCH',
+        `${prefix}*`,
+        'COUNT',
+        50,
+      );
+      cursor = nextCursor;
+      if (keys.length > 0) {
+        await redis.del(...keys);
+      }
+    } while (cursor !== '0');
+  } catch {
+    // Non-fatal cache invalidation failure
+  }
 }
 
 /**
- * Simple sliding-window counter backed by Redis INCR+EXPIRE (or memory fallback).
+ * Sliding/fixed window counter backed by Redis INCR+EXPIRE (with memory fallback).
  */
 async function checkRateLimit(key, maxRequests, windowSeconds) {
   const redis = getRedisClient();
-  if (redis) {
-    const count = await redis.incr(key);
-    if (count === 1) {
-      await redis.expire(key, windowSeconds);
+  if (isRedisReady(redis)) {
+    try {
+      const count = await redis.incr(key);
+      if (count === 1) {
+        await redis.expire(key, windowSeconds);
+      }
+      return {
+        allowed: count <= maxRequests,
+        remaining: Math.max(0, maxRequests - count),
+      };
+    } catch {
+      // Fallback to in-memory limiter if Redis blips
     }
-    return { allowed: count <= maxRequests, remaining: Math.max(0, maxRequests - count) };
   }
 
   const now = Date.now();
@@ -89,15 +161,20 @@ async function closeRedis() {
     await client.quit().catch(() => {});
     client = null;
   }
+  for (const conn of extraConnections) {
+    await conn.quit().catch(() => {});
+  }
+  extraConnections.clear();
 }
 
 module.exports = {
   isRedisEnabled,
   getRedisClient,
+  createRedisConnection,
   cacheGetJson,
   cacheSetJson,
   cacheDel,
+  cacheDelPrefix,
   checkRateLimit,
   closeRedis,
 };
-

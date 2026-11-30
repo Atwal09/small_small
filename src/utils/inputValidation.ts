@@ -115,3 +115,4 @@ export function sanitizeCity(raw: string): string {
 export function sanitizeLimitedText(raw: string, maxLength: number): string {
   return raw.slice(0, maxLength);
 }
+
