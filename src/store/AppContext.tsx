@@ -1,4 +1,13 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { io, Socket } from 'socket.io-client';
 import {
   AuthProvider,
   AuthSession,
@@ -12,18 +21,22 @@ import {
   UserProfile,
 } from '../types/models';
 import {
-  CONNECTIONS_SEED,
-  CONVERSATIONS_SEED,
   CURRENT_USER_DEFAULT,
-  DISCOVER_PROFILES_SEED,
-  HANGOUTS_SEED,
-  STORIES_SEED,
 } from '../services/mockData';
-import { mockApi, validateMessageAllowance } from '../services/api';
+import {
+  api,
+  ApiError,
+  getActiveApiBaseUrl,
+  setActiveApiBaseUrl,
+} from '../services/api';
+import { getDefaultApiBaseUrl } from '../config/apiConfig';
 import { secureStorage } from '../services/secureStorage';
 
 interface AppContextValue {
   isHydrating: boolean;
+  isSyncing: boolean;
+  apiBaseUrl: string;
+  backendReachable: boolean;
   session: AuthSession | null;
   currentUser: UserProfile;
   discoverProfiles: UserProfile[];
@@ -33,44 +46,77 @@ interface AppContextValue {
   conversations: Conversation[];
   stories: NearbyStory[];
   hangouts: Hangout[];
+  blockedUsers: UserProfile[];
   blockedUserIds: string[];
   safetySettings: SafetySettings;
   lastMatchBanner: UserProfile | null;
 
+  // Server config & sync
+  setApiBaseUrl: (nextUrl: string) => Promise<boolean>;
+  testBackendConnection: () => Promise<boolean>;
+  refreshAll: () => Promise<void>;
+
   // Auth & Onboarding
+  requestOtp: (
+    provider: Extract<AuthProvider, 'phone' | 'email'>,
+    contact: string,
+  ) => Promise<{ success: boolean; message: string; devOtp?: string }>;
   completeOtpAuth: (
     provider: Extract<AuthProvider, 'phone' | 'email'>,
     contact: string,
     code: string,
     isSignIn: boolean,
+  ) => Promise<AuthSession>;
+  completeGoogleAuth: (
+    isSignIn: boolean,
+    email?: string,
+    firstName?: string,
+  ) => Promise<AuthSession>;
+  updateCurrentUser: (
+    patch: Partial<UserProfile> & { onboardingStage?: OnboardingStage },
   ) => Promise<void>;
-  completeGoogleAuth: (isSignIn: boolean) => Promise<void>;
-  updateCurrentUser: (patch: Partial<UserProfile>) => void;
   setOnboardingStage: (stage: OnboardingStage) => Promise<void>;
+  verifySelfie: () => Promise<boolean>;
+  uploadPhoto: (base64: string, mimeType?: string) => Promise<string>;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
 
   // Discover
-  likeProfile: (profileId: string) => void;
-  passProfile: (profileId: string) => void;
-  rewindLastPass: () => void;
+  likeProfile: (profileId: string) => Promise<void>;
+  passProfile: (profileId: string) => Promise<void>;
+  rewindLastPass: () => Promise<void>;
   updateDiscoveryFilters: (patch: Partial<DiscoveryFilters>) => void;
   dismissMatchBanner: () => void;
 
   // Connections
-  respondToLike: (connectionId: string, accept: boolean) => void;
+  respondToLike: (targetUserId: string, accept: boolean) => Promise<void>;
 
   // Messages
+  typingConversationIds: string[];
+  emitTyping: (
+    recipientId: string,
+    conversationId: string,
+    isTyping: boolean,
+  ) => void;
   sendMessage: (
     conversationId: string,
     text: string,
-  ) => { ok: boolean; error?: string };
-  openOrCreateChatWithProfile: (profile: UserProfile, isMutualMatch: boolean) => string;
-  markConversationRead: (conversationId: string) => void;
+  ) => Promise<{ ok: boolean; error?: string }>;
+  openOrCreateChatWithProfile: (
+    profile: UserProfile,
+    isMutualMatch?: boolean,
+  ) => Promise<string | null>;
+  markConversationRead: (conversationId: string) => Promise<void>;
+  registerPushToken: (pushToken: string, platform?: string) => Promise<void>;
 
   // Explore
-  toggleHangoutInterest: (hangoutId: string) => void;
-  requestJoinHangout: (hangoutId: string) => void;
+  toggleHangoutInterest: (hangoutId: string) => Promise<void>;
+  requestJoinHangout: (hangoutId: string) => Promise<{ ok: boolean; error?: string }>;
+  decideHangoutRequest: (
+    hangoutId: string,
+    userId: string,
+    decision: 'approved' | 'declined',
+  ) => Promise<void>;
   createHangout: (
     input: Omit<
       Hangout,
@@ -82,15 +128,18 @@ interface AppContextValue {
       | 'interestedCount'
       | 'isInterested'
       | 'hasRequestedJoin'
+      | 'joinStatus'
+      | 'joinRequests'
     >,
-  ) => void;
-  addStory: (imageUrl: string, caption: string) => void;
-  markStoryViewed: (storyId: string) => void;
+  ) => Promise<void>;
+  addStory: (imageUrl: string, caption: string) => Promise<void>;
+  markStoryViewed: (storyId: string) => Promise<void>;
 
   // Safety
-  blockUser: (userId: string) => void;
-  reportUser: (userId: string, reason: string) => void;
-  updateSafetySettings: (patch: Partial<SafetySettings>) => void;
+  blockUser: (userId: string) => Promise<void>;
+  unblockUser: (userId: string) => Promise<void>;
+  reportUser: (userId: string, reason: string) => Promise<void>;
+  updateSafetySettings: (patch: Partial<SafetySettings>) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
@@ -112,34 +161,115 @@ const DEFAULT_SAFETY: SafetySettings = {
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isHydrating, setIsHydrating] = useState(true);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [apiBaseUrl, setApiBaseUrlState] = useState(getActiveApiBaseUrl());
+  const [backendReachable, setBackendReachable] = useState(true);
+
   const [session, setSession] = useState<AuthSession | null>(null);
   const [currentUser, setCurrentUser] = useState<UserProfile>(CURRENT_USER_DEFAULT);
-  const [discoverQueue, setDiscoverQueue] = useState<UserProfile[]>(DISCOVER_PROFILES_SEED);
-  const [passedHistory, setPassedHistory] = useState<UserProfile[]>([]);
-  const [discoveryFilters, setDiscoveryFilters] = useState<DiscoveryFilters>(DEFAULT_FILTERS);
-  const [connections, setConnections] = useState<ConnectionItem[]>(CONNECTIONS_SEED);
-  const [conversations, setConversations] = useState<Conversation[]>(CONVERSATIONS_SEED);
-  const [stories, setStories] = useState<NearbyStory[]>(STORIES_SEED);
-  const [hangouts, setHangouts] = useState<Hangout[]>(HANGOUTS_SEED);
-  const [blockedUserIds, setBlockedUserIds] = useState<string[]>([]);
+  const [discoverProfiles, setDiscoverProfiles] = useState<UserProfile[]>([]);
+  const [canRewind, setCanRewind] = useState(false);
+  const [discoveryFilters, setDiscoveryFilters] =
+    useState<DiscoveryFilters>(DEFAULT_FILTERS);
+  const [connections, setConnections] = useState<ConnectionItem[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [stories, setStories] = useState<NearbyStory[]>([]);
+  const [hangouts, setHangouts] = useState<Hangout[]>([]);
+  const [blockedUsers, setBlockedUsers] = useState<UserProfile[]>([]);
   const [safetySettings, setSafetySettings] = useState<SafetySettings>(DEFAULT_SAFETY);
   const [lastMatchBanner, setLastMatchBanner] = useState<UserProfile | null>(null);
+  const [typingConversationIds, setTypingConversationIds] = useState<string[]>([]);
 
+  const socketRef = useRef<Socket | null>(null);
+  const sessionRef = useRef<AuthSession | null>(session);
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+
+  const persistSession = useCallback(async (next: AuthSession | null) => {
+    setSession(next);
+    if (next) {
+      await secureStorage.saveSession(JSON.stringify(next));
+    } else {
+      await secureStorage.clearSession();
+    }
+  }, []);
+
+  const syncWithSession = useCallback(
+    async (activeSession: AuthSession, filters: DiscoveryFilters) => {
+      await Promise.resolve();
+      setIsSyncing(true);
+      try {
+        const [
+          meRes,
+          discoverRes,
+          connRes,
+          convRes,
+          storiesRes,
+          hangoutsRes,
+          blockedRes,
+        ] = await Promise.all([
+          api.getMe(activeSession.token),
+          api.getDiscover(activeSession.token, filters),
+          api.getConnections(activeSession.token),
+          api.getConversations(activeSession.token),
+          api.getStories(activeSession.token),
+          api.getHangouts(activeSession.token),
+          api.getBlockedUsers(activeSession.token),
+        ]);
+
+        setBackendReachable(true);
+        setCurrentUser(meRes.user);
+        setSafetySettings(meRes.safetySettings);
+        if (meRes.onboardingStage !== activeSession.onboardingStage) {
+          await persistSession({
+            ...activeSession,
+            onboardingStage: meRes.onboardingStage,
+          });
+        }
+        setDiscoverProfiles(discoverRes.profiles);
+        setCanRewind(discoverRes.canRewind);
+        setConnections([...connRes.likesReceived, ...connRes.matches]);
+        setConversations(convRes.conversations);
+        setStories(storiesRes.stories);
+        setHangouts(hangoutsRes.hangouts);
+        setBlockedUsers(blockedRes.blocked);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          await persistSession(null);
+        } else {
+          setBackendReachable(false);
+        }
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [persistSession],
+  );
+
+  // Initial hydration from SecureStore
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
+        const savedUrl = await secureStorage.getApiUrl();
+        if (savedUrl && mounted) {
+          const normalized = setActiveApiBaseUrl(savedUrl);
+          setApiBaseUrlState(normalized);
+        } else {
+          const def = setActiveApiBaseUrl(getDefaultApiBaseUrl());
+          if (mounted) setApiBaseUrlState(def);
+        }
+
         const raw = await secureStorage.getSession();
         if (mounted && raw) {
           const parsed = JSON.parse(raw) as AuthSession;
           setSession(parsed);
         }
       } catch {
-        // Ignore corrupted session
+        // Ignore corrupted stored state
       } finally {
-        if (mounted) {
-          setIsHydrating(false);
-        }
+        if (mounted) setIsHydrating(false);
       }
     })();
     return () => {
@@ -147,13 +277,131 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const persistSession = async (next: AuthSession | null) => {
-    setSession(next);
-    if (next) {
-      await secureStorage.saveSession(JSON.stringify(next));
-    } else {
-      await secureStorage.clearSession();
+  // Fetch data whenever authenticated token or discoveryFilters change
+  const sessionToken = session?.token ?? null;
+  useEffect(() => {
+    if (!sessionToken || !sessionRef.current) return;
+    let cancelled = false;
+    const active = sessionRef.current;
+    void (async () => {
+      await Promise.resolve();
+      if (!cancelled) {
+        await syncWithSession(active, discoveryFilters);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionToken, discoveryFilters, syncWithSession]);
+
+  // Live Socket.IO connection for real-time messages, typing, and matches
+  useEffect(() => {
+    if (!session?.token) {
+      socketRef.current?.disconnect();
+      socketRef.current = null;
+      return;
     }
+
+    const socket = io(apiBaseUrl, {
+      auth: { token: session.token },
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionDelay: 2000,
+    });
+    socketRef.current = socket;
+
+    socket.on(
+      'message:created',
+      (payload: { conversation?: Conversation }) => {
+        if (!payload?.conversation) return;
+        const updatedConv = payload.conversation;
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === updatedConv.id);
+          return exists
+            ? prev.map((c) => (c.id === updatedConv.id ? updatedConv : c))
+            : [updatedConv, ...prev];
+        });
+      },
+    );
+
+    socket.on(
+      'match:created',
+      (payload: { profile?: UserProfile; conversation?: Conversation }) => {
+        if (!payload?.profile) return;
+        setLastMatchBanner(payload.profile);
+        const updatedConv = payload.conversation;
+        if (updatedConv) {
+          setConversations((prev) => {
+            const exists = prev.some((c) => c.id === updatedConv.id);
+            return exists
+              ? prev.map((c) => (c.id === updatedConv.id ? updatedConv : c))
+              : [updatedConv, ...prev];
+          });
+        }
+        api
+          .getConnections(session.token)
+          .then((connRes) => {
+            setConnections([...connRes.likesReceived, ...connRes.matches]);
+          })
+          .catch(() => {});
+      },
+    );
+
+    socket.on('typing:start', (payload: { conversationId?: string }) => {
+      const cid = payload?.conversationId;
+      if (!cid) return;
+      setTypingConversationIds((prev) =>
+        prev.includes(cid) ? prev : [...prev, cid],
+      );
+    });
+
+    socket.on('typing:stop', (payload: { conversationId?: string }) => {
+      const cid = payload?.conversationId;
+      if (!cid) return;
+      setTypingConversationIds((prev) => prev.filter((id) => id !== cid));
+    });
+
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [session?.token, apiBaseUrl]);
+
+  const testBackendConnection = async (): Promise<boolean> => {
+    try {
+      const res = await api.checkHealth();
+      const ok = Boolean(res.ok);
+      setBackendReachable(ok);
+      return ok;
+    } catch {
+      setBackendReachable(false);
+      return false;
+    }
+  };
+
+  const setApiBaseUrl = async (nextUrl: string): Promise<boolean> => {
+    const normalized = setActiveApiBaseUrl(nextUrl);
+    setApiBaseUrlState(normalized);
+    await secureStorage.saveApiUrl(normalized);
+    const ok = await testBackendConnection();
+    if (ok && session) {
+      await syncWithSession(session, discoveryFilters);
+    }
+    return ok;
+  };
+
+  const refreshAll = async () => {
+    if (!session) return;
+    await syncWithSession(session, discoveryFilters);
+  };
+
+  const requestOtp = async (
+    provider: Extract<AuthProvider, 'phone' | 'email'>,
+    contact: string,
+  ) => {
+    const res = await api.requestOtp(provider, contact);
+    setBackendReachable(true);
+    return res;
   };
 
   const completeOtpAuth = async (
@@ -161,91 +409,123 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     contact: string,
     code: string,
     isSignIn: boolean,
+  ): Promise<AuthSession> => {
+    const res = await api.verifyOtp(provider, contact, code, isSignIn);
+    setBackendReachable(true);
+    setCurrentUser(res.user);
+    setSafetySettings(res.safetySettings);
+    await persistSession(res.session);
+    return res.session;
+  };
+
+  const completeGoogleAuth = async (
+    isSignIn: boolean,
+    email = 'ananya.sharma@gmail.com',
+    firstName = 'Ananya',
+  ): Promise<AuthSession> => {
+    const res = await api.signInWithGoogle(email, firstName, isSignIn);
+    setBackendReachable(true);
+    setCurrentUser(res.user);
+    setSafetySettings(res.safetySettings);
+    await persistSession(res.session);
+    return res.session;
+  };
+
+  const updateCurrentUser = async (
+    patch: Partial<UserProfile> & { onboardingStage?: OnboardingStage },
   ) => {
-    const result = await mockApi.verifyOtp(provider, contact, code, isSignIn);
-    if (result.prefillUser) {
-      setCurrentUser((prev) => ({ ...prev, ...result.prefillUser }));
+    if (!session) return;
+    const res = await api.updateProfile(session.token, patch);
+    setCurrentUser(res.user);
+    if (res.onboardingStage !== session.onboardingStage) {
+      await persistSession({ ...session, onboardingStage: res.onboardingStage });
     }
-    await persistSession(result.session);
-  };
-
-  const completeGoogleAuth = async (isSignIn: boolean) => {
-    const result = await mockApi.signInWithGoogle(isSignIn);
-    setCurrentUser((prev) => ({ ...prev, ...result.prefillUser }));
-    await persistSession(result.session);
-  };
-
-  const updateCurrentUser = (patch: Partial<UserProfile>) => {
-    setCurrentUser((prev) => ({ ...prev, ...patch }));
   };
 
   const setOnboardingStage = async (stage: OnboardingStage) => {
     if (!session) return;
-    await persistSession({ ...session, onboardingStage: stage });
+    const res = await api.updateProfile(session.token, { onboardingStage: stage });
+    setCurrentUser(res.user);
+    await persistSession({ ...session, onboardingStage: res.onboardingStage });
+  };
+
+  const verifySelfie = async (): Promise<boolean> => {
+    if (!session) return false;
+    const res = await api.verifySelfie(session.token);
+    setCurrentUser(res.user);
+    await persistSession({ ...session, onboardingStage: res.onboardingStage });
+    return res.verified;
+  };
+
+  const uploadPhoto = async (base64: string, mimeType = 'image/jpeg'): Promise<string> => {
+    if (!session) throw new Error('Not authenticated.');
+    const res = await api.uploadImage(session.token, base64, mimeType);
+    return res.url;
   };
 
   const logout = async () => {
+    if (session) {
+      await api.logout(session.token).catch(() => {});
+    }
     await persistSession(null);
+    setDiscoverProfiles([]);
+    setConnections([]);
+    setConversations([]);
+    setStories([]);
+    setHangouts([]);
+    setBlockedUsers([]);
   };
 
   const deleteAccount = async () => {
+    if (session) {
+      await api.deleteAccount(session.token);
+    }
     await persistSession(null);
     setCurrentUser(CURRENT_USER_DEFAULT);
-    setDiscoverQueue(DISCOVER_PROFILES_SEED);
-    setConnections(CONNECTIONS_SEED);
-    setConversations(CONVERSATIONS_SEED);
-    setBlockedUserIds([]);
+    setDiscoverProfiles([]);
+    setConnections([]);
+    setConversations([]);
+    setStories([]);
+    setHangouts([]);
+    setBlockedUsers([]);
   };
 
-  const visibleDiscoverProfiles = useMemo(() => {
-    return discoverQueue.filter((p) => {
-      if (blockedUserIds.includes(p.id)) return false;
-      if ((p.distanceKm ?? 0) > discoveryFilters.maxDistanceKm) return false;
-      if (p.age < discoveryFilters.ageMin || p.age > discoveryFilters.ageMax) return false;
-      if (discoveryFilters.verifiedOnly && !p.isVerified) return false;
-      if (
-        discoveryFilters.intent !== 'All' &&
-        !p.openTo.includes(discoveryFilters.intent)
-      ) {
-        return false;
+  const likeProfile = async (profileId: string) => {
+    if (!session) return;
+    setDiscoverProfiles((prev) => prev.filter((p) => p.id !== profileId));
+    const res = await api.likeProfile(session.token, profileId);
+    if (res.matched && res.matchProfile) {
+      setLastMatchBanner(res.matchProfile);
+      const conv = res.conversation;
+      if (conv) {
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === conv.id);
+          return exists ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
+        });
       }
-      return true;
-    });
-  }, [discoverQueue, blockedUserIds, discoveryFilters]);
-
-  const likeProfile = (profileId: string) => {
-    const target = discoverQueue.find((p) => p.id === profileId);
-    setDiscoverQueue((prev) => prev.filter((p) => p.id !== profileId));
-    if (!target) return;
-
-    const likedUs = connections.find(
-      (c) => c.kind === 'like_received' && c.profile.id === profileId,
-    );
-    if (likedUs) {
-      setConnections((prev) =>
-        prev.map((c) =>
-          c.id === likedUs.id
-            ? { ...c, kind: 'match', createdAtLabel: 'Matched just now' }
-            : c,
-        ),
-      );
-      setLastMatchBanner(target);
-      openOrCreateChatWithProfile(target, true);
+      const connRes = await api.getConnections(session.token);
+      setConnections([...connRes.likesReceived, ...connRes.matches]);
     }
   };
 
-  const passProfile = (profileId: string) => {
-    const target = discoverQueue.find((p) => p.id === profileId);
-    if (!target) return;
-    setDiscoverQueue((prev) => prev.filter((p) => p.id !== profileId));
-    setPassedHistory((prev) => [target, ...prev]);
+  const passProfile = async (profileId: string) => {
+    if (!session) return;
+    setDiscoverProfiles((prev) => prev.filter((p) => p.id !== profileId));
+    await api.passProfile(session.token, profileId);
+    setCanRewind(true);
   };
 
-  const rewindLastPass = () => {
-    if (passedHistory.length === 0) return;
-    const [last, ...rest] = passedHistory;
-    setPassedHistory(rest);
-    setDiscoverQueue((prev) => [last, ...prev]);
+  const rewindLastPass = async () => {
+    if (!session) return;
+    const res = await api.rewindPass(session.token);
+    setCanRewind(res.canRewind);
+    const restored = res.restoredProfile;
+    if (restored) {
+      setDiscoverProfiles((prev) => [
+        restored,
+        ...prev.filter((p) => p.id !== restored.id),
+      ]);
+    }
   };
 
   const updateDiscoveryFilters = (patch: Partial<DiscoveryFilters>) => {
@@ -254,219 +534,207 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const dismissMatchBanner = () => setLastMatchBanner(null);
 
-  const respondToLike = (connectionId: string, accept: boolean) => {
-    const item = connections.find((c) => c.id === connectionId);
-    if (!item) return;
-    if (accept) {
-      setConnections((prev) =>
-        prev.map((c) =>
-          c.id === connectionId
-            ? { ...c, kind: 'match', createdAtLabel: 'Matched just now' }
-            : c,
-        ),
-      );
-      setLastMatchBanner(item.profile);
-      openOrCreateChatWithProfile(item.profile, true);
-    } else {
-      setConnections((prev) => prev.filter((c) => c.id !== connectionId));
-    }
-  };
-
-  const openOrCreateChatWithProfile = (
-    profile: UserProfile,
-    isMutualMatch: boolean,
-  ): string => {
-    const existing = conversations.find((c) => c.participant.id === profile.id);
-    if (existing) {
-      if (isMutualMatch && !existing.isMutualMatch) {
-        setConversations((prev) =>
-          prev.map((c) =>
-            c.id === existing.id
-              ? { ...c, isMutualMatch: true, isRequest: false }
-              : c,
-          ),
-        );
+  const respondToLike = async (targetUserId: string, accept: boolean) => {
+    if (!session) return;
+    const res = await api.respondToLike(session.token, targetUserId, accept);
+    if (res.matched && res.matchProfile) {
+      setLastMatchBanner(res.matchProfile);
+      const conv = res.conversation;
+      if (conv) {
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === conv.id);
+          return exists ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
+        });
       }
-      return existing.id;
     }
-
-    const newConv: Conversation = {
-      id: `conv_${profile.id}_${Date.now()}`,
-      participant: profile,
-      isMutualMatch,
-      isRequest: !isMutualMatch,
-      lastMessage: isMutualMatch ? 'You matched! Say hello.' : 'Open Chat started',
-      lastMessageTimeLabel: 'Now',
-      unreadCount: 0,
-      freeMessagesSentByMe: 0,
-      messages: [],
-    };
-    setConversations((prev) => [newConv, ...prev]);
-    return newConv.id;
+    const connRes = await api.getConnections(session.token);
+    setConnections([...connRes.likesReceived, ...connRes.matches]);
   };
 
-  const sendMessage = (
+  const openOrCreateChatWithProfile = async (
+    profile: UserProfile,
+  ): Promise<string | null> => {
+    if (!session) return null;
+    const res = await api.openConversation(session.token, profile.id);
+    const conv = res.conversation;
+    setConversations((prev) => {
+      const exists = prev.some((c) => c.id === conv.id);
+      return exists ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
+    });
+    return conv.id;
+  };
+
+  const sendMessage = async (
     conversationId: string,
     text: string,
-  ): { ok: boolean; error?: string } => {
-    const trimmed = text.trim();
-    if (!trimmed) {
-      return { ok: false, error: 'Message cannot be empty.' };
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!session) return { ok: false, error: 'Please sign in first.' };
+    try {
+      const res = await api.sendMessage(session.token, conversationId, text);
+      setConversations((prev) =>
+        prev.map((c) => (c.id === conversationId ? res.conversation : c)),
+      );
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to send message.',
+      };
     }
-
-    const conv = conversations.find((c) => c.id === conversationId);
-    if (!conv) {
-      return { ok: false, error: 'Conversation not found.' };
-    }
-
-    const check = validateMessageAllowance(conv);
-    if (!check.allowed) {
-      return { ok: false, error: check.reason };
-    }
-
-    const now = new Date();
-    const timestampLabel = now.toLocaleTimeString([], {
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-
-    const newMsg = {
-      id: `msg_${Date.now()}`,
-      conversationId,
-      senderId: 'me',
-      text: trimmed,
-      timestampLabel,
-      createdAt: Date.now(),
-    };
-
-    setConversations((prev) =>
-      prev.map((c) =>
-        c.id === conversationId
-          ? {
-              ...c,
-              lastMessage: trimmed,
-              lastMessageTimeLabel: 'Just now',
-              freeMessagesSentByMe: c.isMutualMatch
-                ? c.freeMessagesSentByMe
-                : c.freeMessagesSentByMe + 1,
-              messages: [...c.messages, newMsg],
-            }
-          : c,
-      ),
-    );
-    return { ok: true };
   };
 
-  const markConversationRead = (conversationId: string) => {
+  const markConversationRead = async (conversationId: string) => {
+    if (!session) return;
     setConversations((prev) =>
       prev.map((c) => (c.id === conversationId ? { ...c, unreadCount: 0 } : c)),
     );
+    await api.markConversationRead(session.token, conversationId).catch(() => {});
   };
 
-  const toggleHangoutInterest = (hangoutId: string) => {
+  const toggleHangoutInterest = async (hangoutId: string) => {
+    if (!session) return;
+    const res = await api.toggleHangoutInterest(session.token, hangoutId);
     setHangouts((prev) =>
-      prev.map((h) => {
-        if (h.id !== hangoutId) return h;
-        const nextInterested = !h.isInterested;
-        return {
-          ...h,
-          isInterested: nextInterested,
-          interestedCount: Math.max(0, h.interestedCount + (nextInterested ? 1 : -1)),
-        };
-      }),
+      prev.map((h) => (h.id === hangoutId ? res.hangout : h)),
     );
   };
 
-  const requestJoinHangout = (hangoutId: string) => {
+  const requestJoinHangout = async (
+    hangoutId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!session) return { ok: false, error: 'Please sign in first.' };
+    try {
+      const res = await api.requestJoinHangout(session.token, hangoutId);
+      setHangouts((prev) =>
+        prev.map((h) => (h.id === hangoutId ? res.hangout : h)),
+      );
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to send join request.',
+      };
+    }
+  };
+
+  const decideHangoutRequest = async (
+    hangoutId: string,
+    userId: string,
+    decision: 'approved' | 'declined',
+  ) => {
+    if (!session) return;
+    const res = await api.decideHangoutRequest(
+      session.token,
+      hangoutId,
+      userId,
+      decision,
+    );
     setHangouts((prev) =>
-      prev.map((h) =>
-        h.id === hangoutId ? { ...h, hasRequestedJoin: true } : h,
-      ),
+      prev.map((h) => (h.id === hangoutId ? res.hangout : h)),
     );
   };
 
-  const createHangout: AppContextValue['createHangout'] = (input) => {
-    const newHangout: Hangout = {
-      ...input,
-      id: `h_${Date.now()}`,
-      hostId: currentUser.id,
-      hostName: currentUser.firstName || 'You',
-      hostAvatarUrl: currentUser.photos[0] || CURRENT_USER_DEFAULT.photos[0],
-      distanceKm: 0.4,
-      interestedCount: 1,
-      isInterested: true,
-      hasRequestedJoin: false,
-    };
-    setHangouts((prev) => [newHangout, ...prev]);
+  const createHangout: AppContextValue['createHangout'] = async (input) => {
+    if (!session) return;
+    const res = await api.createHangout(session.token, input);
+    setHangouts((prev) => [res.hangout, ...prev]);
   };
 
-  const addStory = (imageUrl: string, caption: string) => {
-    const story: NearbyStory = {
-      id: `s_${Date.now()}`,
-      userId: currentUser.id,
-      userName: currentUser.firstName || 'You',
-      avatarUrl: currentUser.photos[0] || CURRENT_USER_DEFAULT.photos[0],
-      storyImageUrl: imageUrl,
-      caption,
-      timeAgoLabel: 'Just now',
-      viewed: false,
-    };
-    setStories((prev) => [story, ...prev]);
+  const addStory = async (imageUrl: string, caption: string) => {
+    if (!session) return;
+    const res = await api.createStory(session.token, imageUrl, caption);
+    setStories((prev) => [res.story, ...prev]);
   };
 
-  const markStoryViewed = (storyId: string) => {
+  const markStoryViewed = async (storyId: string) => {
+    if (!session) return;
     setStories((prev) =>
       prev.map((s) => (s.id === storyId ? { ...s, viewed: true } : s)),
     );
+    await api.viewStory(session.token, storyId).catch(() => {});
   };
 
-  const blockUser = (userId: string) => {
-    setBlockedUserIds((prev) => (prev.includes(userId) ? prev : [...prev, userId]));
-    setConnections((prev) => prev.filter((c) => c.profile.id !== userId));
-    setConversations((prev) => prev.filter((c) => c.participant.id !== userId));
-    setHangouts((prev) => prev.filter((h) => h.hostId !== userId));
-    setStories((prev) => prev.filter((s) => s.userId !== userId));
+  const blockUser = async (userId: string) => {
+    if (!session) return;
+    await api.blockUser(session.token, userId);
+    await syncWithSession(session, discoveryFilters);
   };
 
-  const reportUser = (userId: string, _reason: string) => {
-    // In production, sends report payload to moderation API; locally we also hide the user.
-    blockUser(userId);
+  const unblockUser = async (userId: string) => {
+    if (!session) return;
+    await api.unblockUser(session.token, userId);
+    await syncWithSession(session, discoveryFilters);
   };
 
-  const updateSafetySettings = (patch: Partial<SafetySettings>) => {
+  const reportUser = async (userId: string, reason: string) => {
+    if (!session) return;
+    await api.reportUser(session.token, userId, reason);
+    await syncWithSession(session, discoveryFilters);
+  };
+
+  const updateSafetySettings = async (patch: Partial<SafetySettings>) => {
+    if (!session) return;
     setSafetySettings((prev) => ({ ...prev, ...patch }));
+    const res = await api.updateSafetySettings(session.token, patch);
+    setSafetySettings(res.safetySettings);
   };
 
-  const visibleConnections = useMemo(
-    () => connections.filter((c) => !blockedUserIds.includes(c.profile.id)),
-    [connections, blockedUserIds],
+  const emitTyping = useCallback(
+    (recipientId: string, conversationId: string, isTyping: boolean) => {
+      socketRef.current?.emit(isTyping ? 'typing:start' : 'typing:stop', {
+        recipientId,
+        conversationId,
+      });
+    },
+    [],
   );
 
-  const visibleConversations = useMemo(
-    () => conversations.filter((c) => !blockedUserIds.includes(c.participant.id)),
-    [conversations, blockedUserIds],
+  const registerPushToken = useCallback(
+    async (pushToken: string, platform = 'android') => {
+      if (!session) return;
+      await api.registerPushToken(session.token, pushToken, platform);
+    },
+    [session],
+  );
+
+  const blockedUserIds = useMemo(
+    () => blockedUsers.map((u) => u.id),
+    [blockedUsers],
   );
 
   return (
     <AppContext.Provider
       value={{
         isHydrating,
+        isSyncing,
+        apiBaseUrl,
+        backendReachable,
         session,
         currentUser,
-        discoverProfiles: visibleDiscoverProfiles,
-        canRewind: passedHistory.length > 0,
+        discoverProfiles,
+        canRewind,
         discoveryFilters,
-        connections: visibleConnections,
-        conversations: visibleConversations,
-        stories: stories.filter((s) => !blockedUserIds.includes(s.userId)),
-        hangouts: hangouts.filter((h) => !blockedUserIds.includes(h.hostId)),
+        connections,
+        conversations,
+        stories,
+        hangouts,
+        blockedUsers,
         blockedUserIds,
         safetySettings,
         lastMatchBanner,
+        typingConversationIds,
+        emitTyping,
+        registerPushToken,
+        setApiBaseUrl,
+        testBackendConnection,
+        refreshAll,
+        requestOtp,
         completeOtpAuth,
         completeGoogleAuth,
         updateCurrentUser,
         setOnboardingStage,
+        verifySelfie,
+        uploadPhoto,
         logout,
         deleteAccount,
         likeProfile,
@@ -480,10 +748,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         markConversationRead,
         toggleHangoutInterest,
         requestJoinHangout,
+        decideHangoutRequest,
         createHangout,
         addStory,
         markStoryViewed,
         blockUser,
+        unblockUser,
         reportUser,
         updateSafetySettings,
       }}
@@ -500,4 +770,3 @@ export function useApp(): AppContextValue {
   }
   return ctx;
 }
-

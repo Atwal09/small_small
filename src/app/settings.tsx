@@ -1,22 +1,56 @@
-import React from 'react';
-import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import {
+  Alert,
+  Pressable,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { ScreenContainer } from '../components/ScreenContainer';
-import { IconCircleButton, SecondaryButton } from '../components/Buttons';
+import {
+  IconCircleButton,
+  PrimaryButton,
+  SecondaryButton,
+} from '../components/Buttons';
 import { useApp } from '../store/AppContext';
-import { Colors, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
+import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
 
 export default function SettingsScreen() {
   const {
     session,
     currentUser,
+    apiBaseUrl,
+    backendReachable,
     safetySettings,
-    blockedUserIds,
+    blockedUsers,
+    setApiBaseUrl,
     updateSafetySettings,
+    unblockUser,
     logout,
     deleteAccount,
   } = useApp();
+
+  const [serverDraft, setServerDraft] = useState(apiBaseUrl);
+  const [testingServer, setTestingServer] = useState(false);
+
+  const handleSaveServer = async () => {
+    setTestingServer(true);
+    try {
+      const ok = await setApiBaseUrl(serverDraft);
+      Alert.alert(
+        ok ? 'Backend Connected' : 'Server Unreachable',
+        ok
+          ? `Connected to ${serverDraft}`
+          : `Could not reach ${serverDraft}. Make sure the Node.js server is running and reachable from this device.`,
+      );
+    } finally {
+      setTestingServer(false);
+    }
+  };
 
   const handleLogout = () => {
     Alert.alert('Sign out', 'Are you sure you want to sign out of Affordating?', [
@@ -139,8 +173,60 @@ export default function SettingsScreen() {
 
         <View style={[styles.infoRow, { marginTop: Spacing.xs }]}>
           <Text style={styles.label}>Blocked accounts</Text>
-          <Text style={styles.value}>{blockedUserIds.length}</Text>
+          <Text style={styles.value}>{blockedUsers.length}</Text>
         </View>
+
+        {blockedUsers.map((user) => (
+          <View key={user.id} style={styles.blockedRow}>
+            <Text style={styles.blockedName}>
+              {user.firstName} (@{user.username})
+            </Text>
+            <Pressable onPress={() => unblockUser(user.id)}>
+              <Text style={styles.unblockText}>Unblock</Text>
+            </Pressable>
+          </View>
+        ))}
+      </View>
+
+      <View style={styles.card}>
+        <View style={styles.serverHeader}>
+          <Text style={styles.sectionTitle}>Node.js Backend</Text>
+          <View
+            style={[
+              styles.statusBadge,
+              {
+                backgroundColor: backendReachable
+                  ? Colors.successSurface
+                  : Colors.errorSurface,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.statusBadgeText,
+                { color: backendReachable ? Colors.success : Colors.error },
+              ]}
+            >
+              {backendReachable ? 'Connected' : 'Offline'}
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.toggleSub}>
+          Set your PC’s Wi-Fi IP (e.g. http://192.168.1.10:8787) or deployed API URL.
+        </Text>
+        <TextInput
+          value={serverDraft}
+          onChangeText={setServerDraft}
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={styles.serverInput}
+        />
+        <PrimaryButton
+          title="Test & Save Server URL"
+          onPress={handleSaveServer}
+          loading={testingServer}
+          compact
+        />
       </View>
 
       <View style={styles.actionsStack}>
@@ -216,6 +302,47 @@ const styles = StyleSheet.create({
     ...Typography.caption,
     color: Colors.textSecondary,
   },
+  blockedRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: Spacing.xs,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+  },
+  blockedName: {
+    ...Typography.body,
+    color: Colors.textPrimary,
+  },
+  unblockText: {
+    ...Typography.captionBold,
+    color: Colors.primary,
+  },
+  serverHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  statusBadge: {
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+  },
+  statusBadgeText: {
+    ...Typography.captionBold,
+  },
+  serverInput: {
+    minHeight: Layout.minTouchTarget,
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    paddingHorizontal: Spacing.md,
+    marginTop: Spacing.sm,
+    marginBottom: Spacing.sm,
+    ...Typography.body,
+    color: Colors.textPrimary,
+  },
   actionsStack: {
     gap: Spacing.md,
     marginTop: Spacing.sm,
@@ -230,4 +357,3 @@ const styles = StyleSheet.create({
     color: Colors.error,
   },
 });
-

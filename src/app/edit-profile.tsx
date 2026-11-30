@@ -1,7 +1,17 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import * as ImagePicker from 'expo-image-picker';
 import { ScreenContainer } from '../components/ScreenContainer';
 import {
   IconCircleButton,
@@ -19,15 +29,66 @@ import { Colors, Layout, Radii, Spacing, Typography } from '../theme/tokens';
 const ALL_INTERESTS = [...INTEREST_OPTIONS_PRIMARY, ...INTEREST_OPTIONS_MORE];
 
 export default function EditProfileScreen() {
-  const { currentUser, updateCurrentUser } = useApp();
+  const { currentUser, updateCurrentUser, uploadPhoto } = useApp();
 
+  const [photos, setPhotos] = useState<string[]>(currentUser.photos);
   const [firstName, setFirstName] = useState(currentUser.firstName);
   const [city, setCity] = useState(currentUser.city);
   const [bio, setBio] = useState(currentUser.bio);
   const [profession, setProfession] = useState(currentUser.profession ?? '');
   const [education, setEducation] = useState(currentUser.education ?? '');
+  const [height, setHeight] = useState(currentUser.height ?? '');
   const [openTo, setOpenTo] = useState<IntentOption[]>(currentUser.openTo);
   const [interests, setInterests] = useState<string[]>(currentUser.interests);
+  const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const handlePickPhoto = async (slotIndex: number) => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert(
+        'Permission Required',
+        'Please allow photo library access in Settings to update your photos.',
+      );
+      return;
+    }
+
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [4, 5],
+      quality: 0.7,
+      base64: true,
+    });
+
+    if (!res.canceled && res.assets[0]?.uri) {
+      const asset = res.assets[0];
+      setUploadingSlot(slotIndex);
+      try {
+        const hosted = asset.base64
+          ? await uploadPhoto(asset.base64, asset.mimeType ?? 'image/jpeg')
+          : asset.uri;
+        const next = [...photos];
+        next[slotIndex] = hosted;
+        setPhotos(next.filter(Boolean));
+      } catch (err) {
+        Alert.alert(
+          'Upload Failed',
+          err instanceof Error ? err.message : 'Unable to upload photo.',
+        );
+      } finally {
+        setUploadingSlot(null);
+      }
+    }
+  };
+
+  const removePhoto = (index: number) => {
+    if (photos.length <= 2) {
+      Alert.alert('Minimum 2 Photos', 'Your profile requires at least 2 photos.');
+      return;
+    }
+    setPhotos((prev) => prev.filter((_, i) => i !== index));
+  };
 
   const toggleIntent = (intent: IntentOption) => {
     setOpenTo((prev) =>
@@ -43,17 +104,33 @@ export default function EditProfileScreen() {
     });
   };
 
-  const handleSave = () => {
-    updateCurrentUser({
-      firstName: firstName.trim() || currentUser.firstName,
-      city: city.trim() || currentUser.city,
-      bio: bio.trim(),
-      profession: profession.trim() || undefined,
-      education: education.trim() || undefined,
-      openTo,
-      interests,
-    });
-    router.back();
+  const handleSave = async () => {
+    if (photos.length < 2) {
+      Alert.alert('Minimum 2 Photos', 'Please keep at least 2 profile photos.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await updateCurrentUser({
+        photos,
+        firstName: firstName.trim() || currentUser.firstName,
+        city: city.trim() || currentUser.city,
+        bio: bio.trim(),
+        profession: profession.trim() || undefined,
+        education: education.trim() || undefined,
+        height: height.trim() || undefined,
+        openTo,
+        interests,
+      });
+      router.back();
+    } catch (err) {
+      Alert.alert(
+        'Save Failed',
+        err instanceof Error ? err.message : 'Could not update profile.',
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -68,6 +145,31 @@ export default function EditProfileScreen() {
         <Text style={styles.title}>Edit Profile</Text>
         <View style={{ width: 40 }} />
       </View>
+
+      <Text style={styles.label}>Photos (min 2)</Text>
+      <View style={styles.slotsRow}>
+        {[0, 1, 2, 3].map((slot) => {
+          const uri = photos[slot];
+          const isBusy = uploadingSlot === slot;
+          return (
+            <Pressable
+              key={slot}
+              onPress={() => handlePickPhoto(slot)}
+              onLongPress={() => uri && removePhoto(slot)}
+              style={styles.photoSlot}
+            >
+              {isBusy ? (
+                <ActivityIndicator color={Colors.primary} />
+              ) : uri ? (
+                <Image source={{ uri }} style={styles.slotImage} />
+              ) : (
+                <Ionicons name="add" size={20} color={Colors.textSecondary} />
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+      <Text style={styles.photoHint}>Tap to add/replace · Long-press to remove</Text>
 
       <View style={styles.field}>
         <Text style={styles.label}>First name</Text>
@@ -103,6 +205,11 @@ export default function EditProfileScreen() {
       </View>
 
       <View style={styles.field}>
+        <Text style={styles.label}>Height</Text>
+        <TextInput value={height} onChangeText={setHeight} style={styles.input} />
+      </View>
+
+      <View style={styles.field}>
         <Text style={styles.label}>Open to</Text>
         <View style={styles.chipsWrap}>
           {(['Dating', 'New friends', 'Activity buddies'] as IntentOption[]).map((item) => (
@@ -133,6 +240,8 @@ export default function EditProfileScreen() {
       <PrimaryButton
         title="Save Changes"
         onPress={handleSave}
+        loading={saving}
+        disabled={uploadingSlot !== null}
         style={{ marginTop: Spacing.md, marginBottom: Spacing.xl }}
       />
     </ScreenContainer>
@@ -150,6 +259,32 @@ const styles = StyleSheet.create({
   title: {
     ...Typography.h2,
     color: Colors.textPrimary,
+  },
+  slotsRow: {
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    marginBottom: 4,
+  },
+  photoSlot: {
+    flex: 1,
+    aspectRatio: 0.9,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.surfaceTinted,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: Colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  slotImage: {
+    width: '100%',
+    height: '100%',
+  },
+  photoHint: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+    marginBottom: Spacing.md,
   },
   field: {
     marginBottom: Spacing.md,
@@ -190,4 +325,3 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
   },
 });
-

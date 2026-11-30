@@ -32,6 +32,8 @@ export interface UserProfile {
   lifestyle?: string;
   photos: string[];
   isVerified: boolean;
+  latitude?: number;
+  longitude?: number;
   distanceKm?: number;
   isOnline?: boolean;
 }
@@ -92,6 +94,12 @@ export interface NearbyStory {
   viewed: boolean;
 }
 
+export interface HangoutJoinRequest {
+  userId: string;
+  status: 'pending' | 'approved' | 'declined';
+  user: UserProfile | null;
+}
+
 export interface Hangout {
   id: string;
   hostId: string;
@@ -109,6 +117,8 @@ export interface Hangout {
   maxPeople: number;
   isInterested: boolean;
   hasRequestedJoin: boolean;
+  joinStatus?: 'pending' | 'approved' | 'declined' | null;
+  joinRequests?: HangoutJoinRequest[];
 }
 
 export interface SafetySettings {
@@ -117,4 +127,3 @@ export interface SafetySettings {
   readReceipts: boolean;
   allowOpenChatNotes: boolean;
 }
-

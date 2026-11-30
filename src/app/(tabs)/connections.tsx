@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Alert,
   FlatList,
   Image,
   Pressable,
@@ -18,13 +19,30 @@ import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens'
 import { useResponsive } from '../../utils/responsive';
 
 export default function ConnectionsScreen() {
-  const { connections, respondToLike, openOrCreateChatWithProfile } = useApp();
+  const {
+    isSyncing,
+    connections,
+    refreshAll,
+    respondToLike,
+    openOrCreateChatWithProfile,
+  } = useApp();
   const { connectionsColumns } = useResponsive();
   const [tab, setTab] = useState<'like_received' | 'match'>('like_received');
 
   const likesReceived = connections.filter((c) => c.kind === 'like_received');
   const matches = connections.filter((c) => c.kind === 'match');
   const activeData = tab === 'like_received' ? likesReceived : matches;
+
+  const handleRespond = async (targetUserId: string, accept: boolean) => {
+    try {
+      await respondToLike(targetUserId, accept);
+    } catch (err) {
+      Alert.alert(
+        'Action Failed',
+        err instanceof Error ? err.message : 'Unable to update connection.',
+      );
+    }
+  };
 
   const renderItem = ({ item }: { item: ConnectionItem }) => (
     <Pressable
@@ -39,11 +57,11 @@ export default function ConnectionsScreen() {
           style={styles.cardImage}
           resizeMode="cover"
         />
-        <View style={styles.distancePill}>
-          <Text style={styles.distanceText}>
-            {item.profile.distanceKm ?? 2.0} km
-          </Text>
-        </View>
+        {item.profile.distanceKm !== undefined ? (
+          <View style={styles.distancePill}>
+            <Text style={styles.distanceText}>{item.profile.distanceKm} km</Text>
+          </View>
+        ) : null}
       </View>
 
       <View style={styles.cardBody}>
@@ -57,14 +75,14 @@ export default function ConnectionsScreen() {
         {tab === 'like_received' ? (
           <View style={styles.actionRow}>
             <Pressable
-              onPress={() => respondToLike(item.id, false)}
+              onPress={() => handleRespond(item.profile.id, false)}
               style={[styles.miniAction, styles.passAction]}
               accessibilityLabel={`Pass ${item.profile.firstName}`}
             >
               <Ionicons name="close" size={18} color={Colors.textPrimary} />
             </Pressable>
             <Pressable
-              onPress={() => respondToLike(item.id, true)}
+              onPress={() => handleRespond(item.profile.id, true)}
               style={[styles.miniAction, styles.likeAction]}
               accessibilityLabel={`Match with ${item.profile.firstName}`}
             >
@@ -73,9 +91,11 @@ export default function ConnectionsScreen() {
           </View>
         ) : (
           <Pressable
-            onPress={() => {
-              const convId = openOrCreateChatWithProfile(item.profile, true);
-              router.push({ pathname: '/chat/[id]', params: { id: convId } });
+            onPress={async () => {
+              const convId = await openOrCreateChatWithProfile(item.profile, true);
+              if (convId) {
+                router.push({ pathname: '/chat/[id]', params: { id: convId } });
+              }
             }}
             style={styles.chatButton}
           >
@@ -108,6 +128,8 @@ export default function ConnectionsScreen() {
         keyExtractor={(item) => item.id}
         numColumns={connectionsColumns}
         renderItem={renderItem}
+        refreshing={isSyncing}
+        onRefresh={refreshAll}
         contentContainerStyle={styles.gridContent}
         columnWrapperStyle={styles.columnGap}
         showsVerticalScrollIndicator={false}
@@ -245,4 +267,3 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 });
-

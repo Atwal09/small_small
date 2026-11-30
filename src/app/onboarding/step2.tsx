@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { ScreenContainer } from '../../components/ScreenContainer';
@@ -26,6 +26,7 @@ export default function OnboardingStep2() {
   const [height, setHeight] = useState(currentUser.height ?? '');
   const [dietary, setDietary] = useState(currentUser.dietary ?? 'Vegetarian');
   const [dietaryOpen, setDietaryOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const toggleIntent = (intent: IntentOption) => {
     setOpenTo((prev) =>
@@ -42,19 +43,31 @@ export default function OnboardingStep2() {
   };
 
   const goToStep3 = async (saveFields: boolean) => {
-    if (saveFields) {
-      updateCurrentUser({
-        bio: bio.trim(),
-        openTo,
-        interests,
-        profession: profession.trim() || undefined,
-        education: education.trim() || undefined,
-        height: height.trim() || undefined,
-        dietary,
-      });
+    setSaving(true);
+    try {
+      if (saveFields) {
+        await updateCurrentUser({
+          bio: bio.trim(),
+          openTo,
+          interests,
+          profession: profession.trim() || undefined,
+          education: education.trim() || undefined,
+          height: height.trim() || undefined,
+          dietary,
+          onboardingStage: 3,
+        });
+      } else {
+        await setOnboardingStage(3);
+      }
+      router.push('/onboarding/step3');
+    } catch (err) {
+      Alert.alert(
+        'Save Failed',
+        err instanceof Error ? err.message : 'Unable to save step 2.',
+      );
+    } finally {
+      setSaving(false);
     }
-    await setOnboardingStage(3);
-    router.push('/onboarding/step3');
   };
 
   return (
@@ -205,6 +218,7 @@ export default function OnboardingStep2() {
       <PrimaryButton
         title="Continue"
         onPress={() => goToStep3(true)}
+        loading={saving}
         style={{ marginTop: Spacing.lg, marginBottom: Spacing.xl }}
       />
     </ScreenContainer>
@@ -314,4 +328,3 @@ const styles = StyleSheet.create({
     marginTop: Spacing.xs,
   },
 });
-

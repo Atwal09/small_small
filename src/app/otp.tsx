@@ -5,7 +5,6 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { IconCircleButton, PrimaryButton } from '../components/Buttons';
 import { useApp } from '../store/AppContext';
-import { mockApi } from '../services/api';
 import { Colors, Radii, Spacing, Typography } from '../theme/tokens';
 
 export default function OtpScreen() {
@@ -13,13 +12,15 @@ export default function OtpScreen() {
     method?: 'phone' | 'email';
     contact?: string;
     mode?: 'signup' | 'signin';
+    devOtp?: string;
   }>();
-  const { completeOtpAuth } = useApp();
+  const { requestOtp, completeOtpAuth } = useApp();
 
   const method = params.method === 'email' ? 'email' : 'phone';
   const contact = params.contact ?? '+91 98765 43210';
   const isSignIn = params.mode === 'signin';
 
+  const [devCode, setDevCode] = useState<string | undefined>(params.devOtp);
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [secondsLeft, setSecondsLeft] = useState(28);
   const [loading, setLoading] = useState(false);
@@ -35,7 +36,6 @@ export default function OtpScreen() {
   const handleChangeDigit = (index: number, value: string) => {
     const clean = value.replace(/\D/g, '');
     if (clean.length > 1) {
-      // Handle paste of full 6-digit code
       const next = [...digits];
       clean
         .slice(0, 6)
@@ -64,9 +64,14 @@ export default function OtpScreen() {
 
   const handleResend = async () => {
     if (secondsLeft > 0) return;
-    await mockApi.requestOtp(method, contact);
-    setSecondsLeft(30);
-    setError(null);
+    try {
+      const res = await requestOtp(method, contact);
+      if (res.devOtp) setDevCode(res.devOtp);
+      setSecondsLeft(30);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to resend code.');
+    }
   };
 
   const handleVerify = async () => {
@@ -78,8 +83,16 @@ export default function OtpScreen() {
     setLoading(true);
     setError(null);
     try {
-      await completeOtpAuth(method, contact, code, isSignIn);
-      router.replace(isSignIn ? '/(tabs)/discover' : '/onboarding/step1');
+      const session = await completeOtpAuth(method, contact, code, isSignIn);
+      if (session.onboardingStage === 'complete') {
+        router.replace('/(tabs)/discover');
+      } else if (session.onboardingStage === 2) {
+        router.replace('/onboarding/step2');
+      } else if (session.onboardingStage === 3) {
+        router.replace('/onboarding/step3');
+      } else {
+        router.replace('/onboarding/step1');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verification failed.');
     } finally {
@@ -140,6 +153,18 @@ export default function OtpScreen() {
           </Text>
         </Pressable>
       </View>
+
+      {devCode ? (
+        <Pressable
+          onPress={() => setDigits(devCode.slice(0, 6).split(''))}
+          style={styles.devCodeBanner}
+        >
+          <Ionicons name="key-outline" size={15} color={Colors.primary} />
+          <Text style={styles.devCodeText}>
+            Dev OTP code: <Text style={{ fontWeight: '700' }}>{devCode}</Text> (tap to autofill)
+          </Text>
+        </Pressable>
+      ) : null}
 
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
@@ -213,6 +238,20 @@ const styles = StyleSheet.create({
   },
   changeLink: {
     ...Typography.captionBold,
+    color: Colors.primary,
+  },
+  devCodeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
+    backgroundColor: Colors.surfaceTinted,
+    borderRadius: Radii.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    marginTop: Spacing.md,
+  },
+  devCodeText: {
+    ...Typography.caption,
     color: Colors.primary,
   },
   errorText: {

@@ -1,0 +1,170 @@
+const crypto = require('node:crypto');
+const express = require('express');
+const { getStore } = require('../db');
+const { requireAuth } = require('../auth');
+const { serializeConversation } = require('../serializers');
+const { emitToUser } = require('../realtime');
+const { enqueuePushNotification } = require('../services/jobs');
+const { asyncHandler } = require('../asyncHandler');
+
+const router = express.Router();
+const FREE_MESSAGES_PER_CONVERSATION_LIMIT = 7;
+
+router.get(
+  '/conversations',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const meId = req.user.id;
+    const rawList = await store.getConversationsForUser(meId);
+
+    const list = [];
+    for (const c of rawList) {
+      const otherId = c.participantIds.find((id) => id !== meId);
+      if (!otherId || (await store.isBlockedBetween(meId, otherId))) continue;
+      const serialized = await serializeConversation(store, c, meId, req);
+      if (serialized) list.push(serialized);
+    }
+
+    res.json({ conversations: list });
+  }),
+);
+
+router.post(
+  '/conversations/open',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { targetUserId } = req.body || {};
+    const store = getStore();
+    const meId = req.user.id;
+
+    const target = targetUserId ? await store.getUserById(targetUserId) : null;
+    if (
+      !target ||
+      target.id === meId ||
+      (await store.isBlockedBetween(meId, targetUserId))
+    ) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const isMutualMatch = await store.hasMatch(meId, targetUserId);
+    let conv = await store.findConversationBetween(meId, targetUserId);
+
+    if (!conv) {
+      if (!isMutualMatch && target.safetySettings?.allowOpenChatNotes === false) {
+        return res.status(403).json({
+          error: `${target.firstName || 'This user'} is only accepting messages from mutual matches.`,
+        });
+      }
+
+      conv = await store.createConversation({
+        id: `conv_${crypto.randomUUID().slice(0, 8)}`,
+        participantIds: [meId, targetUserId],
+        isMutualMatch,
+        initiatedByUserId: meId,
+        unreadBy: { [meId]: 0, [targetUserId]: 0 },
+        freeMessagesSentBy: { [meId]: 0, [targetUserId]: 0 },
+        createdAt: Date.now(),
+        messages: [],
+      });
+    } else if (isMutualMatch && !conv.isMutualMatch) {
+      await store.markConversationMutualMatch(conv.id);
+      conv = await store.getConversationById(conv.id);
+    }
+
+    res.json({
+      conversation: await serializeConversation(store, conv, meId, req),
+    });
+  }),
+);
+
+router.post(
+  '/conversations/:id/messages',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const text = String(req.body?.text || '').trim();
+    if (!text) {
+      return res.status(400).json({ error: 'Message cannot be empty.' });
+    }
+
+    const store = getStore();
+    const meId = req.user.id;
+    const conv = await store.getConversationById(id);
+    if (!conv || !conv.participantIds.includes(meId)) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+
+    const otherId = conv.participantIds.find((uid) => uid !== meId);
+    if (!otherId || (await store.isBlockedBetween(meId, otherId))) {
+      return res.status(403).json({ error: 'Cannot message this user.' });
+    }
+
+    const sentByMe = (conv.freeMessagesSentBy && conv.freeMessagesSentBy[meId]) || 0;
+    if (!conv.isMutualMatch && sentByMe >= FREE_MESSAGES_PER_CONVERSATION_LIMIT) {
+      return res.status(403).json({
+        error: `You have used all ${FREE_MESSAGES_PER_CONVERSATION_LIMIT} free messages in this conversation. Match mutually or upgrade to Affordating+ to continue.`,
+        code: 'FREE_MESSAGE_LIMIT_REACHED',
+      });
+    }
+
+    const now = Date.now();
+    const timestampLabel = new Date(now).toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+
+    const message = {
+      id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+      senderId: meId,
+      text,
+      timestampLabel,
+      createdAt: now,
+    };
+
+    const updatedConv = await store.appendMessage(
+      conv.id,
+      message,
+      meId,
+      otherId,
+      !conv.isMutualMatch,
+    );
+
+    const [senderSerialized, recipientSerialized] = await Promise.all([
+      serializeConversation(store, updatedConv, meId, req),
+      serializeConversation(store, updatedConv, otherId, req),
+    ]);
+
+    emitToUser(otherId, 'message:created', {
+      conversation: recipientSerialized,
+      message: { ...message, conversationId: conv.id },
+    });
+
+    await enqueuePushNotification(otherId, {
+      title: req.user.firstName || 'New message',
+      body: text,
+      data: { type: 'message', conversationId: conv.id },
+    });
+
+    res.status(201).json({
+      message: { ...message, conversationId: conv.id },
+      conversation: senderSerialized,
+    });
+  }),
+);
+
+router.post(
+  '/conversations/:id/read',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const conv = await store.getConversationById(req.params.id);
+    if (!conv || !conv.participantIds.includes(req.user.id)) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    await store.markConversationRead(conv.id, req.user.id);
+    res.json({ ok: true });
+  }),
+);
+
+module.exports = router;

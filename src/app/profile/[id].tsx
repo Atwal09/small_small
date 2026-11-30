@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { ScreenContainer } from '../../components/ScreenContainer';
@@ -16,6 +16,7 @@ export default function ExpandedProfileScreen() {
     currentUser,
     discoverProfiles,
     connections,
+    conversations,
     likeProfile,
     passProfile,
     openOrCreateChatWithProfile,
@@ -30,6 +31,7 @@ export default function ExpandedProfileScreen() {
     ? currentUser
     : discoverProfiles.find((p) => p.id === id) ||
       connections.find((c) => c.profile.id === id)?.profile ||
+      conversations.find((c) => c.participant.id === id)?.participant ||
       DISCOVER_PROFILES_SEED.find((p) => p.id === id) ||
       currentUser;
 
@@ -40,6 +42,20 @@ export default function ExpandedProfileScreen() {
   const isMatched = connections.some(
     (c) => c.kind === 'match' && c.profile.id === profile.id,
   );
+
+  const handleOpenChat = async () => {
+    try {
+      const convId = await openOrCreateChatWithProfile(profile, isMatched);
+      if (convId) {
+        router.replace({ pathname: '/chat/[id]', params: { id: convId } });
+      }
+    } catch (err) {
+      Alert.alert(
+        'Cannot Open Chat',
+        err instanceof Error ? err.message : 'Unable to start conversation.',
+      );
+    }
+  };
 
   return (
     <ScreenContainer edges={['top', 'bottom']} constrainFormWidth>
@@ -84,11 +100,13 @@ export default function ExpandedProfileScreen() {
             ) : (
               <View />
             )}
-            <View style={styles.distancePill}>
-              <Text style={styles.distanceText}>
-                {profile.distanceKm ?? 0.5} km away
-              </Text>
-            </View>
+            {profile.distanceKm !== undefined ? (
+              <View style={styles.distancePill}>
+                <Text style={styles.distanceText}>
+                  {profile.distanceKm} km away
+                </Text>
+              </View>
+            ) : null}
           </View>
         </View>
 
@@ -162,28 +180,40 @@ export default function ExpandedProfileScreen() {
           {isMatched ? (
             <PrimaryButton
               title={`Message ${profile.firstName}`}
-              onPress={() => {
-                const convId = openOrCreateChatWithProfile(profile, true);
-                router.replace({ pathname: '/chat/[id]', params: { id: convId } });
-              }}
+              onPress={handleOpenChat}
               style={{ flex: 1 }}
             />
           ) : (
             <>
               <IconCircleButton
                 icon={<Ionicons name="close" size={26} color={Colors.textPrimary} />}
-                onPress={() => {
-                  passProfile(profile.id);
+                onPress={async () => {
+                  await passProfile(profile.id);
                   router.back();
                 }}
                 accessibilityLabel="Pass"
-                size={56}
+                size={54}
+                elevated
+              />
+              <IconCircleButton
+                icon={
+                  <Ionicons
+                    name="chatbox-ellipses-outline"
+                    size={24}
+                    color={Colors.primary}
+                  />
+                }
+                onPress={handleOpenChat}
+                accessibilityLabel="Send Open Chat note"
+                size={54}
+                backgroundColor={Colors.surfaceTinted}
+                bordered={false}
                 elevated
               />
               <IconCircleButton
                 icon={<Ionicons name="heart" size={28} color={Colors.textOnPrimary} />}
-                onPress={() => {
-                  likeProfile(profile.id);
+                onPress={async () => {
+                  await likeProfile(profile.id);
                   router.back();
                 }}
                 accessibilityLabel="Like"
@@ -201,12 +231,12 @@ export default function ExpandedProfileScreen() {
         visible={safetyVisible}
         userName={profile.firstName}
         onClose={() => setSafetyVisible(false)}
-        onBlock={() => {
-          blockUser(profile.id);
+        onBlock={async () => {
+          await blockUser(profile.id);
           router.back();
         }}
-        onReport={(reason) => {
-          reportUser(profile.id, reason);
+        onReport={async (reason) => {
+          await reportUser(profile.id, reason);
           router.back();
         }}
       />
@@ -341,4 +371,3 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.background,
   },
 });
-

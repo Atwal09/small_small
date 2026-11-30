@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Image,
   Pressable,
@@ -26,14 +27,17 @@ const SAMPLE_PHOTOS = [
 ];
 
 export default function OnboardingStep1() {
-  const { session, currentUser, updateCurrentUser, setOnboardingStage } = useApp();
+  const { session, currentUser, updateCurrentUser, uploadPhoto } = useApp();
 
   const [photos, setPhotos] = useState<string[]>(currentUser.photos);
   const [firstName, setFirstName] = useState(currentUser.firstName);
   const [username, setUsername] = useState(currentUser.username);
   const [dob, setDob] = useState(currentUser.dateOfBirth);
   const [city, setCity] = useState(currentUser.city);
+  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
   const [gender, setGender] = useState<GenderOption>(currentUser.gender);
+  const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isGoogle = session?.provider === 'google';
@@ -63,13 +67,26 @@ export default function OnboardingStep1() {
       mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [4, 5],
-      quality: 0.8,
+      quality: 0.7,
+      base64: true,
     });
 
     if (!result.canceled && result.assets[0]?.uri) {
-      const next = [...photos];
-      next[slotIndex] = result.assets[0].uri;
-      setPhotos(next.filter(Boolean));
+      const asset = result.assets[0];
+      setUploadingSlot(slotIndex);
+      setError(null);
+      try {
+        const finalUrl = asset.base64
+          ? await uploadPhoto(asset.base64, asset.mimeType ?? 'image/jpeg')
+          : asset.uri;
+        const next = [...photos];
+        next[slotIndex] = finalUrl;
+        setPhotos(next.filter(Boolean));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to upload photo.');
+      } finally {
+        setUploadingSlot(null);
+      }
     }
   };
 
@@ -84,6 +101,10 @@ export default function OnboardingStep1() {
     }
     try {
       const pos = await Location.getCurrentPositionAsync({});
+      setCoords({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+      });
       const places = await Location.reverseGeocodeAsync({
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
@@ -119,16 +140,24 @@ export default function OnboardingStep1() {
     }
 
     setError(null);
-    updateCurrentUser({
-      photos,
-      firstName: firstName.trim(),
-      username: username.replace(/^@/, '').trim(),
-      dateOfBirth: dob.trim(),
-      city: city.trim(),
-      gender,
-    });
-    await setOnboardingStage(2);
-    router.push('/onboarding/step2');
+    setSaving(true);
+    try {
+      await updateCurrentUser({
+        photos,
+        firstName: firstName.trim(),
+        username: username.replace(/^@/, '').trim(),
+        dateOfBirth: dob.trim(),
+        city: city.trim(),
+        ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
+        gender,
+        onboardingStage: 2,
+      });
+      router.push('/onboarding/step2');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save profile.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -169,7 +198,7 @@ export default function OnboardingStep1() {
             {photos[0] ? 'Profile photo' : 'Add a profile photo'}
           </Text>
           <Text style={styles.photoSub}>
-            Clear face photo works best. Tap the camera to set.
+            Clear face photo works best. Tap a slot to upload.
           </Text>
         </View>
       </View>
@@ -177,13 +206,17 @@ export default function OnboardingStep1() {
       <View style={styles.slotsRow}>
         {[0, 1, 2].map((slot) => {
           const uri = photos[slot];
+          const isBusy = uploadingSlot === slot;
           return (
             <Pressable
               key={slot}
               onPress={() => handlePickPhoto(slot)}
+              disabled={isBusy}
               style={styles.photoSlot}
             >
-              {uri ? (
+              {isBusy ? (
+                <ActivityIndicator color={Colors.primary} />
+              ) : uri ? (
                 <Image source={{ uri }} style={styles.slotImage} />
               ) : (
                 <Ionicons name="add" size={22} color={Colors.textSecondary} />
@@ -277,6 +310,8 @@ export default function OnboardingStep1() {
       <PrimaryButton
         title={isGoogle ? 'Confirm & Continue' : 'Continue'}
         onPress={handleContinue}
+        loading={saving}
+        disabled={uploadingSlot !== null}
         style={{ marginTop: Spacing.md, marginBottom: Spacing.xl }}
       />
     </ScreenContainer>
@@ -468,4 +503,3 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.xs,
   },
 });
-

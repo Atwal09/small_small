@@ -9,7 +9,7 @@ import { FREE_MESSAGES_PER_CONVERSATION_LIMIT } from '../types/models';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
 
 export default function MessageRequestsScreen() {
-  const { conversations, markConversationRead } = useApp();
+  const { isSyncing, conversations, refreshAll, markConversationRead } = useApp();
   const requests = conversations.filter((c) => c.isRequest);
 
   return (
@@ -32,6 +32,8 @@ export default function MessageRequestsScreen() {
       <FlatList
         data={requests}
         keyExtractor={(item) => item.id}
+        refreshing={isSyncing}
+        onRefresh={refreshAll}
         contentContainerStyle={{ gap: Spacing.sm, paddingBottom: Spacing.xl }}
         renderItem={({ item }) => (
           <Pressable

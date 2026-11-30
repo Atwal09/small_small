@@ -16,7 +16,7 @@ import { Conversation } from '../../types/models';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 
 export default function MessagesScreen() {
-  const { conversations, markConversationRead } = useApp();
+  const { isSyncing, conversations, refreshAll, markConversationRead } = useApp();
   const [unreadOnly, setUnreadOnly] = useState(false);
 
   const requestCount = conversations.filter((c) => c.isRequest).length;
@@ -68,6 +68,8 @@ export default function MessagesScreen() {
       <FlatList
         data={activeThreads}
         keyExtractor={(item) => item.id}
+        refreshing={isSyncing}
+        onRefresh={refreshAll}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
         renderItem={({ item }) => (

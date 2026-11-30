@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import * as ImagePicker from 'expo-image-picker';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { IconCircleButton, PrimaryButton, SelectableChip } from '../components/Buttons';
 import { useApp } from '../store/AppContext';
@@ -16,7 +17,7 @@ const HANGOUT_CATS: Exclude<HangoutCategory, 'All plans'>[] = [
 ];
 
 export default function CreateHangoutScreen() {
-  const { currentUser, createHangout } = useApp();
+  const { currentUser, createHangout, uploadPhoto } = useApp();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -26,24 +27,61 @@ export default function CreateHangoutScreen() {
   const [category, setCategory] =
     useState<Exclude<HangoutCategory, 'All plans'>>('Walks & Outdoors');
   const [maxPeople, setMaxPeople] = useState(4);
+  const [coverImageUrl, setCoverImageUrl] = useState<string | undefined>(undefined);
   const [previewMode, setPreviewMode] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handlePublish = () => {
+  const handlePickCover = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) return;
+
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [16, 9],
+      quality: 0.7,
+      base64: true,
+    });
+    if (!res.canceled && res.assets[0]?.uri) {
+      const asset = res.assets[0];
+      try {
+        const hosted = asset.base64
+          ? await uploadPhoto(asset.base64, asset.mimeType ?? 'image/jpeg')
+          : asset.uri;
+        setCoverImageUrl(hosted);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to upload cover image.');
+      }
+    }
+  };
+
+  const handlePublish = async () => {
     if (!title.trim() || !description.trim() || !location.trim()) {
       setError('Please add a title, description, and location.');
       return;
     }
-    createHangout({
-      title: title.trim(),
-      description: description.trim(),
-      location: location.trim(),
-      dateLabel: dateLabel.trim() || 'Today',
-      timeLabel: timeLabel.trim() || '6:00 PM',
-      category,
-      maxPeople,
-    });
-    router.back();
+    setError(null);
+    setPublishing(true);
+    try {
+      await createHangout({
+        title: title.trim(),
+        description: description.trim(),
+        location: location.trim(),
+        dateLabel: dateLabel.trim() || 'Today',
+        timeLabel: timeLabel.trim() || '6:00 PM',
+        category,
+        maxPeople,
+        coverImageUrl,
+      });
+      router.back();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to publish hangout.',
+      );
+    } finally {
+      setPublishing(false);
+    }
   };
 
   return (
@@ -69,6 +107,13 @@ export default function CreateHangoutScreen() {
 
       {previewMode ? (
         <View style={styles.previewCard}>
+          {coverImageUrl ? (
+            <Image
+              source={{ uri: coverImageUrl }}
+              style={styles.coverPreview}
+              resizeMode="cover"
+            />
+          ) : null}
           <Text style={styles.previewMeta}>
             {currentUser.firstName} · {dateLabel}, {timeLabel} ·{' '}
             {location || 'Location'}
@@ -85,6 +130,21 @@ export default function CreateHangoutScreen() {
         </View>
       ) : (
         <>
+          <Pressable onPress={handlePickCover} style={styles.coverPicker}>
+            {coverImageUrl ? (
+              <Image
+                source={{ uri: coverImageUrl }}
+                style={styles.coverPreview}
+                resizeMode="cover"
+              />
+            ) : (
+              <View style={styles.coverPlaceholder}>
+                <Ionicons name="image-outline" size={22} color={Colors.primary} />
+                <Text style={styles.coverText}>Add cover photo (optional)</Text>
+              </View>
+            )}
+          </Pressable>
+
           <View style={styles.field}>
             <Text style={styles.label}>Activity title</Text>
             <TextInput
@@ -192,6 +252,7 @@ export default function CreateHangoutScreen() {
       <PrimaryButton
         title="Publish Hangout"
         onPress={handlePublish}
+        loading={publishing}
         style={{ marginTop: Spacing.lg, marginBottom: Spacing.xl }}
       />
     </ScreenContainer>
@@ -219,6 +280,31 @@ const styles = StyleSheet.create({
     ...Typography.h1,
     color: Colors.textPrimary,
     marginBottom: Spacing.md,
+  },
+  coverPicker: {
+    width: '100%',
+    height: 140,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.surfaceTinted,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: Colors.border,
+    overflow: 'hidden',
+    marginBottom: Spacing.md,
+  },
+  coverPlaceholder: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  coverText: {
+    ...Typography.captionBold,
+    color: Colors.primary,
+  },
+  coverPreview: {
+    width: '100%',
+    height: '100%',
   },
   field: {
     marginBottom: Spacing.md,
@@ -305,4 +391,3 @@ const styles = StyleSheet.create({
     color: Colors.error,
   },
 });
-

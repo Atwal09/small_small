@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import React, { useRef, useState } from 'react';
+import { Alert, Image, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
@@ -7,18 +7,27 @@ import { ScreenContainer } from '../../components/ScreenContainer';
 import { OnboardingHeader } from '../../components/OnboardingHeader';
 import { PrimaryButton, SecondaryButton } from '../../components/Buttons';
 import { useApp } from '../../store/AppContext';
-import { mockApi } from '../../services/api';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 
 export default function OnboardingStep3() {
-  const { currentUser, updateCurrentUser, setOnboardingStage } = useApp();
+  const { currentUser, verifySelfie, setOnboardingStage } = useApp();
   const [permission, requestPermission] = useCameraPermissions();
   const [loading, setLoading] = useState(false);
+  const cameraRef = useRef<CameraView>(null);
 
-  const finishOnboarding = async (verified: boolean) => {
-    updateCurrentUser({ isVerified: verified });
-    await setOnboardingStage('complete');
-    router.replace('/(tabs)/discover');
+  const handleSkip = async () => {
+    setLoading(true);
+    try {
+      await setOnboardingStage('complete');
+      router.replace('/(tabs)/discover');
+    } catch (err) {
+      Alert.alert(
+        'Connection Error',
+        err instanceof Error ? err.message : 'Unable to continue.',
+      );
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleCompleteVerification = async () => {
@@ -28,8 +37,15 @@ export default function OnboardingStep3() {
     }
     setLoading(true);
     try {
-      const result = await mockApi.submitVerificationSelfie();
-      await finishOnboarding(result.verified);
+      // Capture live selfie frame if camera ref is ready
+      await cameraRef.current?.takePictureAsync({ quality: 0.5 }).catch(() => null);
+      await verifySelfie();
+      router.replace('/(tabs)/discover');
+    } catch (err) {
+      Alert.alert(
+        'Verification Error',
+        err instanceof Error ? err.message : 'Unable to complete verification.',
+      );
     } finally {
       setLoading(false);
     }
@@ -41,7 +57,7 @@ export default function OnboardingStep3() {
         step={3}
         onBack={() => router.back()}
         rightLabel="Skip for now"
-        onRightPress={() => finishOnboarding(false)}
+        onRightPress={handleSkip}
       />
 
       <Text style={styles.title}>Verify your profile</Text>
@@ -52,7 +68,7 @@ export default function OnboardingStep3() {
       <View style={styles.cameraCard}>
         <View style={styles.ovalFrame}>
           {permission?.granted ? (
-            <CameraView style={styles.cameraFeed} facing="front" />
+            <CameraView ref={cameraRef} style={styles.cameraFeed} facing="front" />
           ) : currentUser.photos[0] ? (
             <Image
               source={{ uri: currentUser.photos[0] }}
@@ -212,4 +228,3 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
 });
-

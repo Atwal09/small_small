@@ -8,6 +8,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { router } from 'expo-router';
@@ -16,12 +17,13 @@ import * as ImagePicker from 'expo-image-picker';
 import { ScreenContainer } from '../../components/ScreenContainer';
 import {
   PrimaryButton,
+  SecondaryButton,
   SelectableChip,
   TintedButton,
 } from '../../components/Buttons';
 import { useApp } from '../../store/AppContext';
 import { Hangout, HangoutCategory, NearbyStory } from '../../types/models';
-import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
+import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 import { useResponsive } from '../../utils/responsive';
 
 const CATEGORIES: HangoutCategory[] = [
@@ -34,12 +36,16 @@ const CATEGORIES: HangoutCategory[] = [
 
 export default function ExploreScreen() {
   const {
+    isSyncing,
     currentUser,
     stories,
     hangouts,
+    refreshAll,
     toggleHangoutInterest,
     requestJoinHangout,
+    decideHangoutRequest,
     addStory,
+    uploadPhoto,
     markStoryViewed,
   } = useApp();
   const { hangoutColumns } = useResponsive();
@@ -47,91 +53,143 @@ export default function ExploreScreen() {
   const [selectedCategory, setSelectedCategory] =
     useState<HangoutCategory>('All plans');
   const [activeStory, setActiveStory] = useState<NearbyStory | null>(null);
+  const [selectedHangoutId, setSelectedHangoutId] = useState<string | null>(null);
+
+  const [storyComposerVisible, setStoryComposerVisible] = useState(false);
+  const [storyDraftImage, setStoryDraftImage] = useState<string>(
+    'https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=800&q=80',
+  );
+  const [storyCaption, setStoryCaption] = useState('');
+  const [postingStory, setPostingStory] = useState(false);
 
   const filteredHangouts =
     selectedCategory === 'All plans'
       ? hangouts
       : hangouts.filter((h) => h.category === selectedCategory);
 
-  const handleAddStory = async () => {
+  const selectedHangout =
+    hangouts.find((h) => h.id === selectedHangoutId) ?? null;
+
+  const handlePickStoryImage = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert(
-        'Add Nearby Story',
-        'Share a quick moment nearby? (Using sample story photo because library permission is off.)',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Post Sample Story',
-            onPress: () =>
-              addStory(
-                'https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=800&q=80',
-                'Coffee break nearby ☕',
-              ),
-          },
-        ],
-      );
+      setStoryComposerVisible(true);
       return;
     }
 
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      quality: 0.8,
+      quality: 0.7,
+      base64: true,
     });
     if (!res.canceled && res.assets[0]?.uri) {
-      addStory(res.assets[0].uri, `Out & about in ${currentUser.city}`);
+      const asset = res.assets[0];
+      try {
+        const hosted = asset.base64
+          ? await uploadPhoto(asset.base64, asset.mimeType ?? 'image/jpeg')
+          : asset.uri;
+        setStoryDraftImage(hosted);
+      } catch (err) {
+        Alert.alert(
+          'Upload Failed',
+          err instanceof Error ? err.message : 'Unable to upload story image.',
+        );
+      }
+    }
+    setStoryComposerVisible(true);
+  };
+
+  const handlePublishStory = async () => {
+    setPostingStory(true);
+    try {
+      await addStory(
+        storyDraftImage,
+        storyCaption.trim() || `Out & about in ${currentUser.city}`,
+      );
+      setStoryCaption('');
+      setStoryComposerVisible(false);
+    } catch (err) {
+      Alert.alert(
+        'Story Error',
+        err instanceof Error ? err.message : 'Unable to post story.',
+      );
+    } finally {
+      setPostingStory(false);
     }
   };
 
-  const renderHangout = ({ item }: { item: Hangout }) => (
-    <View style={styles.hangoutCard}>
-      {item.coverImageUrl ? (
-        <Image
-          source={{ uri: item.coverImageUrl }}
-          style={styles.coverImage}
-          resizeMode="cover"
-        />
-      ) : null}
+  const handleJoin = async (hangoutId: string) => {
+    const res = await requestJoinHangout(hangoutId);
+    if (!res.ok) {
+      Alert.alert('Join Request', res.error ?? 'Could not send join request.');
+    }
+  };
 
-      <View style={styles.cardContent}>
-        <View style={styles.hostRow}>
-          <Image source={{ uri: item.hostAvatarUrl }} style={styles.hostAvatar} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.hostName} numberOfLines={1}>
-              {item.hostName} · {item.distanceKm} km away
-            </Text>
-            <Text style={styles.hostMeta} numberOfLines={1}>
-              {item.dateLabel}, {item.timeLabel} · {item.location}
-            </Text>
+  const renderHangout = ({ item }: { item: Hangout }) => {
+    const isHost = item.hostId === currentUser.id;
+    const joinLabel = isHost
+      ? `Manage (${item.joinRequests?.length ?? 0})`
+      : item.joinStatus === 'approved'
+        ? 'Joined ✓'
+        : item.hasRequestedJoin
+          ? 'Requested ✓'
+          : 'Ask to Join';
+
+    return (
+      <Pressable
+        onPress={() => setSelectedHangoutId(item.id)}
+        style={styles.hangoutCard}
+      >
+        {item.coverImageUrl ? (
+          <Image
+            source={{ uri: item.coverImageUrl }}
+            style={styles.coverImage}
+            resizeMode="cover"
+          />
+        ) : null}
+
+        <View style={styles.cardContent}>
+          <View style={styles.hostRow}>
+            <Image source={{ uri: item.hostAvatarUrl }} style={styles.hostAvatar} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.hostName} numberOfLines={1}>
+                {item.hostName} · {item.distanceKm} km away
+              </Text>
+              <Text style={styles.hostMeta} numberOfLines={1}>
+                {item.dateLabel}, {item.timeLabel} · {item.location}
+              </Text>
+            </View>
+            <View style={styles.interestedPill}>
+              <Text style={styles.interestedText}>
+                {item.interestedCount} interested
+              </Text>
+            </View>
           </View>
-          <View style={styles.interestedPill}>
-            <Text style={styles.interestedText}>
-              {item.interestedCount} interested
-            </Text>
+
+          <Text style={styles.hangoutTitle}>{item.title}</Text>
+          <Text style={styles.hangoutDesc}>{item.description}</Text>
+
+          <View style={styles.actionsRow}>
+            <PrimaryButton
+              title={item.isInterested ? 'Interested ✓' : "I'm Interested"}
+              onPress={() => toggleHangoutInterest(item.id)}
+              compact
+              style={{ flex: 1 }}
+            />
+            <TintedButton
+              title={joinLabel}
+              onPress={() =>
+                isHost ? setSelectedHangoutId(item.id) : handleJoin(item.id)
+              }
+              disabled={!isHost && item.hasRequestedJoin}
+              compact
+              style={{ flex: 1 }}
+            />
           </View>
         </View>
-
-        <Text style={styles.hangoutTitle}>{item.title}</Text>
-        <Text style={styles.hangoutDesc}>{item.description}</Text>
-
-        <View style={styles.actionsRow}>
-          <PrimaryButton
-            title={item.isInterested ? 'Interested ✓' : "I'm Interested"}
-            onPress={() => toggleHangoutInterest(item.id)}
-            compact
-            style={{ flex: 1 }}
-          />
-          <TintedButton
-            title={item.hasRequestedJoin ? 'Requested ✓' : 'Ask to Join'}
-            onPress={() => requestJoinHangout(item.id)}
-            disabled={item.hasRequestedJoin}
-            compact
-            style={{ flex: 1 }}
-          />
-        </View>
-      </View>
-    </View>
-  );
+      </Pressable>
+    );
+  };
 
   return (
     <ScreenContainer edges={['top']}>
@@ -158,6 +216,8 @@ export default function ExploreScreen() {
         data={filteredHangouts}
         keyExtractor={(item) => item.id}
         numColumns={hangoutColumns}
+        refreshing={isSyncing}
+        onRefresh={refreshAll}
         columnWrapperStyle={hangoutColumns > 1 ? { gap: Spacing.md } : undefined}
         contentContainerStyle={styles.feedContent}
         showsVerticalScrollIndicator={false}
@@ -169,7 +229,7 @@ export default function ExploreScreen() {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.storiesStrip}
             >
-              <Pressable onPress={handleAddStory} style={styles.storyItem}>
+              <Pressable onPress={handlePickStoryImage} style={styles.storyItem}>
                 <View style={styles.addStoryCircle}>
                   <Ionicons name="add" size={24} color={Colors.primary} />
                 </View>
@@ -260,6 +320,159 @@ export default function ExploreScreen() {
             <Text style={styles.storyModalCaption}>{activeStory?.caption}</Text>
           </View>
         </View>
+      </Modal>
+
+      {/* Add Story Composer Modal */}
+      <Modal
+        visible={storyComposerVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setStoryComposerVisible(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setStoryComposerVisible(false)}
+        >
+          <Pressable style={styles.modalSheet} onPress={() => {}}>
+            <Text style={styles.modalTitle}>Post Nearby Story</Text>
+            <Image
+              source={{ uri: storyDraftImage }}
+              style={styles.storyPreviewImg}
+              resizeMode="cover"
+            />
+            <TextInput
+              value={storyCaption}
+              onChangeText={setStoryCaption}
+              placeholder="What's happening nearby? (e.g. Chai at Sector 17)"
+              placeholderTextColor={Colors.textMuted}
+              style={styles.captionInput}
+            />
+            <View style={styles.actionsRow}>
+              <SecondaryButton
+                title="Cancel"
+                onPress={() => setStoryComposerVisible(false)}
+                compact
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                title="Share Story"
+                onPress={handlePublishStory}
+                loading={postingStory}
+                compact
+                style={{ flex: 1 }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Hangout Details & Host Request Manager Modal */}
+      <Modal
+        visible={Boolean(selectedHangout)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedHangoutId(null)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setSelectedHangoutId(null)}
+        >
+          <Pressable style={styles.modalSheet} onPress={() => {}}>
+            {selectedHangout && (
+              <>
+                <View style={styles.modalHeader}>
+                  <Text style={styles.modalTitle}>{selectedHangout.title}</Text>
+                  <Pressable onPress={() => setSelectedHangoutId(null)}>
+                    <Ionicons name="close" size={22} color={Colors.textPrimary} />
+                  </Pressable>
+                </View>
+
+                <Text style={styles.hostMeta}>
+                  Hosted by {selectedHangout.hostName} · {selectedHangout.dateLabel},{' '}
+                  {selectedHangout.timeLabel} · {selectedHangout.location}
+                </Text>
+                <Text style={[styles.hangoutDesc, { marginTop: Spacing.xs }]}>
+                  {selectedHangout.description}
+                </Text>
+                <Text style={styles.capacityText}>
+                  {selectedHangout.interestedCount} interested · Max{' '}
+                  {selectedHangout.maxPeople} people
+                </Text>
+
+                {selectedHangout.hostId === currentUser.id ? (
+                  <View style={styles.requestsBox}>
+                    <Text style={styles.requestsHeading}>Join Requests</Text>
+                    {(selectedHangout.joinRequests || []).length === 0 ? (
+                      <Text style={styles.hostMeta}>
+                        No join requests yet.
+                      </Text>
+                    ) : (
+                      (selectedHangout.joinRequests || []).map((req) => (
+                        <View key={req.userId} style={styles.requestRow}>
+                          <Text style={styles.requestName}>
+                            {req.user?.firstName || 'User'} ({req.status})
+                          </Text>
+                          {req.status === 'pending' && (
+                            <View style={styles.requestBtns}>
+                              <SecondaryButton
+                                title="Decline"
+                                compact
+                                onPress={() =>
+                                  decideHangoutRequest(
+                                    selectedHangout.id,
+                                    req.userId,
+                                    'declined',
+                                  )
+                                }
+                              />
+                              <PrimaryButton
+                                title="Approve"
+                                compact
+                                onPress={() =>
+                                  decideHangoutRequest(
+                                    selectedHangout.id,
+                                    req.userId,
+                                    'approved',
+                                  )
+                                }
+                              />
+                            </View>
+                          )}
+                        </View>
+                      ))
+                    )}
+                  </View>
+                ) : (
+                  <View style={styles.actionsRow}>
+                    <PrimaryButton
+                      title={
+                        selectedHangout.isInterested
+                          ? 'Interested ✓'
+                          : "I'm Interested"
+                      }
+                      onPress={() => toggleHangoutInterest(selectedHangout.id)}
+                      compact
+                      style={{ flex: 1 }}
+                    />
+                    <TintedButton
+                      title={
+                        selectedHangout.joinStatus === 'approved'
+                          ? 'Joined ✓'
+                          : selectedHangout.hasRequestedJoin
+                            ? 'Requested ✓'
+                            : 'Ask to Join'
+                      }
+                      onPress={() => handleJoin(selectedHangout.id)}
+                      disabled={selectedHangout.hasRequestedJoin}
+                      compact
+                      style={{ flex: 1 }}
+                    />
+                  </View>
+                )}
+              </>
+            )}
+          </Pressable>
+        </Pressable>
       </Modal>
     </ScreenContainer>
   );
@@ -441,5 +654,71 @@ const styles = StyleSheet.create({
     color: Colors.textOnPrimary,
     padding: Spacing.md,
   },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: Colors.overlay,
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: Colors.surface,
+    borderTopLeftRadius: Radii.xl,
+    borderTopRightRadius: Radii.xl,
+    padding: Spacing.lg,
+    gap: Spacing.sm,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  modalTitle: {
+    ...Typography.h2,
+    color: Colors.textPrimary,
+    flex: 1,
+  },
+  storyPreviewImg: {
+    width: '100%',
+    height: 200,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.surfaceTinted,
+  },
+  captionInput: {
+    minHeight: Layout.minTouchTarget,
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    paddingHorizontal: Spacing.md,
+    ...Typography.body,
+    color: Colors.textPrimary,
+  },
+  capacityText: {
+    ...Typography.captionBold,
+    color: Colors.primary,
+    marginBottom: Spacing.sm,
+  },
+  requestsBox: {
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+    paddingTop: Spacing.sm,
+    gap: Spacing.xs,
+  },
+  requestsHeading: {
+    ...Typography.label,
+    color: Colors.textPrimary,
+  },
+  requestRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: Spacing.xs,
+  },
+  requestName: {
+    ...Typography.bodyMedium,
+    color: Colors.textPrimary,
+  },
+  requestBtns: {
+    flexDirection: 'row',
+    gap: Spacing.xs,
+  },
 });
-

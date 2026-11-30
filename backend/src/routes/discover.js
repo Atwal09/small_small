@@ -1,0 +1,199 @@
+const crypto = require('node:crypto');
+const express = require('express');
+const { getStore } = require('../db');
+const { requireAuth } = require('../auth');
+const { toPublicUser, serializeConversation } = require('../serializers');
+const { emitToUser } = require('../realtime');
+const { enqueuePushNotification } = require('../services/jobs');
+const { cacheDel, cacheGetJson, cacheSetJson } = require('../services/redis');
+const { asyncHandler } = require('../asyncHandler');
+
+const router = express.Router();
+
+async function createOrUpgradeMatch(store, userAId, userBId, req) {
+  await store.createMatch(
+    `match_${crypto.randomUUID().slice(0, 8)}`,
+    userAId,
+    userBId,
+  );
+
+  let conv = await store.findConversationBetween(userAId, userBId);
+  if (!conv) {
+    conv = await store.createConversation({
+      id: `conv_${crypto.randomUUID().slice(0, 8)}`,
+      participantIds: [userAId, userBId],
+      isMutualMatch: true,
+      initiatedByUserId: userAId,
+      unreadBy: { [userAId]: 0, [userBId]: 0 },
+      freeMessagesSentBy: { [userAId]: 0, [userBId]: 0 },
+      createdAt: Date.now(),
+      messages: [],
+    });
+  } else if (!conv.isMutualMatch) {
+    await store.markConversationMutualMatch(conv.id);
+    conv = await store.getConversationById(conv.id);
+  }
+
+  const [userA, userB] = await Promise.all([
+    store.getUserById(userAId),
+    store.getUserById(userBId),
+  ]);
+  if (userA && userB) {
+    const [convB, convA] = await Promise.all([
+      serializeConversation(store, conv, userBId, req),
+      serializeConversation(store, conv, userAId, req),
+    ]);
+    emitToUser(userBId, 'match:created', {
+      profile: toPublicUser(userA, userBId, req),
+      conversation: convB,
+    });
+    emitToUser(userAId, 'match:created', {
+      profile: toPublicUser(userB, userAId, req),
+      conversation: convA,
+    });
+
+    await Promise.all([
+      enqueuePushNotification(userBId, {
+        title: "It's a Match!",
+        body: `You and ${userA.firstName || 'someone'} liked each other.`,
+        data: { type: 'match', conversationId: conv.id },
+      }),
+      enqueuePushNotification(userAId, {
+        title: "It's a Match!",
+        body: `You and ${userB.firstName || 'someone'} liked each other.`,
+        data: { type: 'match', conversationId: conv.id },
+      }),
+    ]);
+  }
+
+  return conv;
+}
+
+router.get(
+  '/',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const meId = req.user.id;
+    const maxDistanceKm = Number(req.query.maxDistanceKm || 100);
+    const ageMin = Number(req.query.ageMin || 18);
+    const ageMax = Number(req.query.ageMax || 99);
+    const intent = String(req.query.intent || 'All');
+    const verifiedOnly = req.query.verifiedOnly === 'true';
+
+    const cacheKey = `discover:${meId}:${maxDistanceKm}:${ageMin}:${ageMax}:${intent}:${verifiedOnly}`;
+    const cached = await cacheGetJson(cacheKey);
+    const canRewind = await store.hasAnyPass(meId);
+    if (cached) {
+      return res.json({ profiles: cached, canRewind });
+    }
+
+    const [nearbyUsers, likedArr, passedArr, myMatches] = await Promise.all([
+      store.listNearbyUsers(meId, {
+        maxDistanceKm,
+        lat: req.user.latitude,
+        lng: req.user.longitude,
+      }),
+      store.getLikesFrom(meId),
+      store.getPassedIds(meId),
+      store.getMatchesForUser(meId),
+    ]);
+
+    const likedIds = new Set(likedArr);
+    const passedIds = new Set(passedArr);
+    const matchedIds = new Set(
+      myMatches.flatMap((m) => m.userIds).filter((id) => id !== meId),
+    );
+
+    const profiles = [];
+    for (const u of nearbyUsers) {
+      if (u.id === meId) continue;
+      if (likedIds.has(u.id) || passedIds.has(u.id) || matchedIds.has(u.id)) {
+        continue;
+      }
+      if (await store.isBlockedBetween(meId, u.id)) continue;
+      if ((u.age ?? 25) < ageMin || (u.age ?? 25) > ageMax) continue;
+      if (verifiedOnly && !u.isVerified) continue;
+      if (intent !== 'All' && !(u.openTo || []).includes(intent)) continue;
+      profiles.push(toPublicUser(u, meId, req));
+    }
+
+    await cacheSetJson(cacheKey, profiles, 15);
+    res.json({ profiles, canRewind });
+  }),
+);
+
+router.post(
+  '/like',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { targetUserId } = req.body || {};
+    const store = getStore();
+    const meId = req.user.id;
+
+    const target = targetUserId ? await store.getUserById(targetUserId) : null;
+    if (
+      !target ||
+      target.id === meId ||
+      (await store.isBlockedBetween(meId, targetUserId))
+    ) {
+      return res.status(404).json({ error: 'Profile not found.' });
+    }
+
+    await store.addLike(meId, targetUserId);
+    await store.removePass(meId, targetUserId);
+    await cacheDel(`discover:${meId}:15:20:35:All:false`);
+
+    const theyLikedMe = await store.hasLike(targetUserId, meId);
+    if (theyLikedMe) {
+      const conv = await createOrUpgradeMatch(store, meId, targetUserId, req);
+      return res.json({
+        matched: true,
+        matchProfile: toPublicUser(target, meId, req),
+        conversation: await serializeConversation(store, conv, meId, req),
+      });
+    }
+
+    res.json({ matched: false });
+  }),
+);
+
+router.post(
+  '/pass',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { targetUserId } = req.body || {};
+    if (!targetUserId) {
+      return res.status(400).json({ error: 'targetUserId is required.' });
+    }
+    await getStore().addPass(req.user.id, targetUserId);
+    res.json({ ok: true });
+  }),
+);
+
+router.post(
+  '/rewind',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const meId = req.user.id;
+    const popped = await store.popLastPass(meId);
+    if (!popped) {
+      return res.status(400).json({ error: 'No recent pass to rewind.' });
+    }
+
+    const [user, canRewind] = await Promise.all([
+      store.getUserById(popped.toUserId),
+      store.hasAnyPass(meId),
+    ]);
+
+    res.json({
+      ok: true,
+      restoredProfile: user ? toPublicUser(user, meId, req) : null,
+      canRewind,
+    });
+  }),
+);
+
+module.exports = router;
+module.exports.createOrUpgradeMatch = createOrUpgradeMatch;

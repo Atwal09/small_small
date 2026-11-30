@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Image,
   Modal,
   Pressable,
@@ -27,11 +29,14 @@ import { useResponsive } from '../../utils/responsive';
 
 export default function DiscoverScreen() {
   const {
+    isSyncing,
+    backendReachable,
     currentUser,
     discoverProfiles,
     canRewind,
     discoveryFilters,
     lastMatchBanner,
+    refreshAll,
     likeProfile,
     passProfile,
     rewindLastPass,
@@ -51,6 +56,17 @@ export default function DiscoverScreen() {
       pathname: '/profile/[id]',
       params: { id: activeProfile.id },
     });
+  };
+
+  const handleAction = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err) {
+      Alert.alert(
+        'Action Failed',
+        err instanceof Error ? err.message : 'Unable to reach backend.',
+      );
+    }
   };
 
   return (
@@ -76,13 +92,30 @@ export default function DiscoverScreen() {
         />
       </View>
 
+      {!backendReachable && (
+        <Pressable
+          onPress={() => router.push('/settings')}
+          style={styles.offlineBanner}
+        >
+          <Ionicons name="cloud-offline-outline" size={16} color={Colors.error} />
+          <Text style={styles.offlineText}>
+            Backend unreachable. Tap to configure server URL or retry.
+          </Text>
+        </Pressable>
+      )}
+
       <View
         style={[
           styles.deckArea,
           isTablet && { maxWidth: formMaxWidth, alignSelf: 'center', width: '100%' },
         ]}
       >
-        {activeProfile ? (
+        {isSyncing && discoverProfiles.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator color={Colors.primary} size="large" />
+            <Text style={styles.emptyBody}>Loading nearby people...</Text>
+          </View>
+        ) : activeProfile ? (
           <>
             <Pressable
               onPress={openExpanded}
@@ -120,8 +153,10 @@ export default function DiscoverScreen() {
                         color={Colors.surface}
                       />
                       <Text style={styles.distanceText}>
-                        {activeProfile.neighborhood || activeProfile.city} ·{' '}
-                        {activeProfile.distanceKm ?? 2.0} km away
+                        {activeProfile.neighborhood || activeProfile.city}
+                        {activeProfile.distanceKm !== undefined
+                          ? ` · ${activeProfile.distanceKm} km away`
+                          : ''}
                       </Text>
                     </View>
                   </View>
@@ -153,7 +188,7 @@ export default function DiscoverScreen() {
             <View style={styles.actionsRow}>
               <IconCircleButton
                 icon={<Ionicons name="refresh" size={22} color={Colors.textSecondary} />}
-                onPress={rewindLastPass}
+                onPress={() => handleAction(rewindLastPass)}
                 disabled={!canRewind}
                 accessibilityLabel="Rewind last pass"
                 size={48}
@@ -161,14 +196,14 @@ export default function DiscoverScreen() {
               />
               <IconCircleButton
                 icon={<Ionicons name="close" size={28} color={Colors.textPrimary} />}
-                onPress={() => passProfile(activeProfile.id)}
+                onPress={() => handleAction(() => passProfile(activeProfile.id))}
                 accessibilityLabel="Pass"
                 size={58}
                 elevated
               />
               <IconCircleButton
                 icon={<Ionicons name="heart" size={30} color={Colors.textOnPrimary} />}
-                onPress={() => likeProfile(activeProfile.id)}
+                onPress={() => handleAction(() => likeProfile(activeProfile.id))}
                 accessibilityLabel="Like"
                 size={66}
                 backgroundColor={Colors.accent}
@@ -195,7 +230,7 @@ export default function DiscoverScreen() {
             <Ionicons name="compass-outline" size={44} color={Colors.primary} />
             <Text style={styles.emptyTitle}>No more people nearby</Text>
             <Text style={styles.emptyBody}>
-              Expand your distance radius or check out real-life plans in Explore.
+              Expand your distance radius, refresh, or check out real-life plans in Explore.
             </Text>
             <View style={styles.emptyActions}>
               <PrimaryButton
@@ -204,8 +239,8 @@ export default function DiscoverScreen() {
                 compact
               />
               <SecondaryButton
-                title="Explore Hangouts"
-                onPress={() => router.push('/(tabs)/explore')}
+                title="Refresh"
+                onPress={refreshAll}
                 compact
               />
             </View>
@@ -299,11 +334,16 @@ export default function DiscoverScreen() {
             </Text>
             <PrimaryButton
               title={`Message ${lastMatchBanner?.firstName ?? ''}`}
-              onPress={() => {
+              onPress={async () => {
                 if (!lastMatchBanner) return;
-                const convId = openOrCreateChatWithProfile(lastMatchBanner, true);
+                const convId = await openOrCreateChatWithProfile(
+                  lastMatchBanner,
+                  true,
+                );
                 dismissMatchBanner();
-                router.push({ pathname: '/chat/[id]', params: { id: convId } });
+                if (convId) {
+                  router.push({ pathname: '/chat/[id]', params: { id: convId } });
+                }
               }}
               style={{ width: '100%' }}
             />
@@ -342,6 +382,21 @@ const styles = StyleSheet.create({
   locationText: {
     ...Typography.captionBold,
     color: Colors.textPrimary,
+  },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
+    backgroundColor: Colors.errorSurface,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.xs,
+    borderRadius: Radii.md,
+    marginBottom: Spacing.xs,
+  },
+  offlineText: {
+    ...Typography.captionBold,
+    color: Colors.error,
+    flex: 1,
   },
   deckArea: {
     flex: 1,
@@ -521,4 +576,3 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 });
-

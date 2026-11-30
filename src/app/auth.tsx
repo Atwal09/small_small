@@ -1,17 +1,40 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { ScreenContainer } from '../components/ScreenContainer';
-import { IconCircleButton, PrimaryButton, SecondaryButton } from '../components/Buttons';
+import {
+  IconCircleButton,
+  PrimaryButton,
+  SecondaryButton,
+} from '../components/Buttons';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { useApp } from '../store/AppContext';
-import { mockApi } from '../services/api';
-import { Colors, Layout, Radii, Spacing, Typography } from '../theme/tokens';
+import { OnboardingStage } from '../types/models';
+import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
+
+function routeAfterAuth(stage: OnboardingStage) {
+  if (stage === 'complete') return '/(tabs)/discover';
+  if (stage === 2) return '/onboarding/step2';
+  if (stage === 3) return '/onboarding/step3';
+  return '/onboarding/step1';
+}
 
 export default function AuthScreen() {
   const params = useLocalSearchParams<{ mode?: string }>();
-  const { completeGoogleAuth } = useApp();
+  const {
+    apiBaseUrl,
+    setApiBaseUrl,
+    requestOtp,
+    completeGoogleAuth,
+  } = useApp();
 
   const [mode, setMode] = useState<'signup' | 'signin'>(
     params.mode === 'signin' ? 'signin' : 'signup',
@@ -23,16 +46,28 @@ export default function AuthScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [serverModalVisible, setServerModalVisible] = useState(false);
+  const [serverDraft, setServerDraft] = useState(apiBaseUrl);
+  const [serverStatus, setServerStatus] = useState<string | null>(null);
+
   const isSignIn = mode === 'signin';
 
   const handleGoogle = async () => {
     setError(null);
     setLoading(true);
     try {
-      await completeGoogleAuth(isSignIn);
-      router.replace(isSignIn ? '/(tabs)/discover' : '/onboarding/step1');
-    } catch {
-      setError('Could not complete Google sign-in. Please try again.');
+      const targetEmail =
+        method === 'email' && email.includes('@')
+          ? email.trim()
+          : 'ananya.sharma@gmail.com';
+      const session = await completeGoogleAuth(isSignIn, targetEmail, 'Ananya');
+      router.replace(routeAfterAuth(session.onboardingStage));
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not complete Google sign-in. Please try again.',
+      );
     } finally {
       setLoading(false);
     }
@@ -54,7 +89,7 @@ export default function AuthScreen() {
 
     setLoading(true);
     try {
-      const res = await mockApi.requestOtp(method, contact);
+      const res = await requestOtp(method, contact);
       if (!res.success) {
         setError(res.message);
         return;
@@ -65,12 +100,31 @@ export default function AuthScreen() {
           method,
           contact,
           mode,
+          ...(res.devOtp ? { devOtp: res.devOtp } : {}),
         },
       });
-    } catch {
-      setError('Unable to send verification code. Please try again.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to send verification code. Please check your server URL.',
+      );
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveServer = async () => {
+    setServerStatus('Checking connection...');
+    const ok = await setApiBaseUrl(serverDraft);
+    setServerStatus(
+      ok
+        ? 'Connected to Affordating Node.js backend!'
+        : 'Server unreachable at this URL. Verify Node backend is running and on the same Wi-Fi.',
+    );
+    if (ok) {
+      setError(null);
+      setTimeout(() => setServerModalVisible(false), 600);
     }
   };
 
@@ -83,7 +137,16 @@ export default function AuthScreen() {
           accessibilityLabel="Back to Welcome"
         />
         <Text style={styles.brandTitle}>Affordating</Text>
-        <View style={styles.spacer} />
+        <IconCircleButton
+          icon={<Ionicons name="server-outline" size={18} color={Colors.textSecondary} />}
+          onPress={() => {
+            setServerDraft(apiBaseUrl);
+            setServerStatus(null);
+            setServerModalVisible(true);
+          }}
+          accessibilityLabel="Configure backend server URL"
+          size={40}
+        />
       </View>
 
       <SegmentedControl
@@ -209,6 +272,65 @@ export default function AuthScreen() {
         loading={loading}
         style={{ marginTop: Spacing.md }}
       />
+
+      <Pressable
+        onPress={() => {
+          setServerDraft(apiBaseUrl);
+          setServerStatus(null);
+          setServerModalVisible(true);
+        }}
+        style={styles.serverPill}
+      >
+        <Ionicons name="link-outline" size={14} color={Colors.textSecondary} />
+        <Text style={styles.serverPillText} numberOfLines={1}>
+          Server: {apiBaseUrl}
+        </Text>
+      </Pressable>
+
+      <Modal
+        visible={serverModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setServerModalVisible(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setServerModalVisible(false)}
+        >
+          <Pressable style={styles.modalCard} onPress={() => {}}>
+            <Text style={styles.modalTitle}>Backend Server URL</Text>
+            <Text style={styles.modalSub}>
+              Enter your Node.js server URL (e.g. http://192.168.1.10:8787 on Wi-Fi or your deployed URL).
+            </Text>
+            <TextInput
+              value={serverDraft}
+              onChangeText={setServerDraft}
+              placeholder="http://192.168.1.10:8787"
+              placeholderTextColor={Colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.modalInput}
+            />
+            {serverStatus ? (
+              <Text style={styles.serverStatusText}>{serverStatus}</Text>
+            ) : null}
+            <View style={styles.modalActions}>
+              <SecondaryButton
+                title="Cancel"
+                onPress={() => setServerModalVisible(false)}
+                compact
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                title="Test & Save"
+                onPress={handleSaveServer}
+                compact
+                style={{ flex: 1 }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </ScreenContainer>
   );
 }
@@ -224,9 +346,6 @@ const styles = StyleSheet.create({
   brandTitle: {
     ...Typography.h3,
     color: Colors.textPrimary,
-  },
-  spacer: {
-    width: 44,
   },
   headingBlock: {
     marginTop: Spacing.lg,
@@ -330,5 +449,56 @@ const styles = StyleSheet.create({
     color: Colors.error,
     marginTop: Spacing.xs,
   },
+  serverPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: Spacing.lg,
+    paddingVertical: Spacing.xs,
+  },
+  serverPillText: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: Colors.overlay,
+    justifyContent: 'center',
+    padding: Spacing.lg,
+  },
+  modalCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: Radii.xl,
+    padding: Spacing.lg,
+    gap: Spacing.sm,
+    ...Shadows.elevated,
+  },
+  modalTitle: {
+    ...Typography.h2,
+    color: Colors.textPrimary,
+  },
+  modalSub: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+  },
+  modalInput: {
+    minHeight: Layout.minTouchTarget,
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    paddingHorizontal: Spacing.md,
+    ...Typography.body,
+    color: Colors.textPrimary,
+  },
+  serverStatusText: {
+    ...Typography.captionBold,
+    color: Colors.primary,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    marginTop: Spacing.xs,
+  },
 });
-

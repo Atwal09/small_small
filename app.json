@@ -73,7 +73,8 @@
             "enableShrinkResourcesInReleaseBuilds": true,
             "gifEnabled": false,
             "webpEnabled": false,
-            "useLegacyPackaging": true
+            "useLegacyPackaging": true,
+            "usesCleartextTraffic": true
           }
         }
       ]

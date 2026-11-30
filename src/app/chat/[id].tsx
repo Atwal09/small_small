@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -21,12 +21,29 @@ import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../../theme
 
 export default function ChatConversationScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { conversations, sendMessage, blockUser, reportUser } = useApp();
+  const {
+    currentUser,
+    conversations,
+    typingConversationIds,
+    emitTyping,
+    sendMessage,
+    markConversationRead,
+    respondToLike,
+    blockUser,
+    reportUser,
+  } = useApp();
   const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
   const [safetyVisible, setSafetyVisible] = useState(false);
   const listRef = useRef<FlatList>(null);
 
   const conversation = conversations.find((c) => c.id === id);
+
+  useEffect(() => {
+    if (conversation && conversation.unreadCount > 0) {
+      markConversationRead(conversation.id);
+    }
+  }, [conversation, markConversationRead]);
 
   if (!conversation) {
     return (
@@ -44,15 +61,20 @@ export default function ChatConversationScreen() {
   const allowance = validateMessageAllowance(conversation);
   const remainingFree = allowance.remainingFreeMessages;
 
-  const handleSend = () => {
-    if (!draft.trim()) return;
-    const res = sendMessage(conversation.id, draft);
-    if (!res.ok) {
-      Alert.alert('Message Limit Reached', res.error ?? 'Cannot send message.');
-      return;
+  const handleSend = async () => {
+    if (!draft.trim() || sending) return;
+    setSending(true);
+    try {
+      const res = await sendMessage(conversation.id, draft);
+      if (!res.ok) {
+        Alert.alert('Message Limit Reached', res.error ?? 'Cannot send message.');
+        return;
+      }
+      setDraft('');
+      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+    } finally {
+      setSending(false);
     }
-    setDraft('');
-    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
   };
 
   return (
@@ -86,7 +108,11 @@ export default function ChatConversationScreen() {
               {conversation.participant.lastName ?? ''}
             </Text>
             <Text style={styles.headerStatus}>
-              {conversation.participant.isOnline ? 'Active now' : 'Recently active'}
+              {typingConversationIds.includes(conversation.id)
+                ? 'typing...'
+                : conversation.participant.isOnline
+                  ? 'Active now'
+                  : 'Recently active'}
             </Text>
           </View>
         </Pressable>
@@ -120,7 +146,7 @@ export default function ChatConversationScreen() {
           </View>
         }
         renderItem={({ item }) => {
-          const isMe = item.senderId === 'me';
+          const isMe = item.senderId === currentUser.id || item.senderId === 'me';
           return (
             <View
               style={[
@@ -176,17 +202,26 @@ export default function ChatConversationScreen() {
                   : 'Mutual match chats are always unlimited.'}
               </Text>
             </View>
-            <Pressable
-              onPress={() =>
-                Alert.alert(
-                  'Affordating+',
-                  'Affordating+ unlocks unlimited Open Chat notes and priority hangout visibility.',
-                )
-              }
-              style={styles.plusPill}
-            >
-              <Text style={styles.plusText}>Affordating+</Text>
-            </Pressable>
+            {conversation.isRequest ? (
+              <Pressable
+                onPress={() => respondToLike(conversation.participant.id, true)}
+                style={styles.plusPill}
+              >
+                <Text style={styles.plusText}>Match</Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={() =>
+                  Alert.alert(
+                    'Affordating+',
+                    'Affordating+ unlocks unlimited Open Chat notes and priority hangout visibility.',
+                  )
+                }
+                style={styles.plusPill}
+              >
+                <Text style={styles.plusText}>Affordating+</Text>
+              </Pressable>
+            )}
           </View>
         }
       />
@@ -195,8 +230,11 @@ export default function ChatConversationScreen() {
       <View style={styles.composerRow}>
         <TextInput
           value={draft}
-          onChangeText={setDraft}
-          editable={allowance.allowed}
+          onChangeText={(text) => {
+            setDraft(text);
+            emitTyping(conversation.participant.id, conversation.id, text.length > 0);
+          }}
+          editable={allowance.allowed && !sending}
           placeholder={
             allowance.allowed
               ? `Message ${conversation.participant.firstName}...`
@@ -212,10 +250,10 @@ export default function ChatConversationScreen() {
         />
         <Pressable
           onPress={handleSend}
-          disabled={!allowance.allowed || !draft.trim()}
+          disabled={!allowance.allowed || !draft.trim() || sending}
           style={[
             styles.sendBtn,
-            (!allowance.allowed || !draft.trim()) && {
+            (!allowance.allowed || !draft.trim() || sending) && {
               backgroundColor: Colors.disabled,
             },
           ]}
@@ -229,12 +267,12 @@ export default function ChatConversationScreen() {
         visible={safetyVisible}
         userName={conversation.participant.firstName}
         onClose={() => setSafetyVisible(false)}
-        onBlock={() => {
-          blockUser(conversation.participant.id);
+        onBlock={async () => {
+          await blockUser(conversation.participant.id);
           router.back();
         }}
-        onReport={(reason) => {
-          reportUser(conversation.participant.id, reason);
+        onReport={async (reason) => {
+          await reportUser(conversation.participant.id, reason);
           router.back();
         }}
       />
