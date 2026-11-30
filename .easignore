@@ -2,7 +2,10 @@ node_modules/
 .expo/
 dist/
 .git/
+.claude/
 *.apk
 backend/
 render.yaml
-
+AGENTS.md
+CLAUDE.md
+LICENSE

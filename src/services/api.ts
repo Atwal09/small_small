@@ -191,16 +191,6 @@ export const api = {
       body: { code },
     }),
 
-  signInWithGoogle: (email: string, firstName: string, isSignIn: boolean) =>
-    request<{
-      session: AuthSession;
-      user: UserProfile;
-      safetySettings: SafetySettings;
-    }>('/api/auth/google', {
-      method: 'POST',
-      body: { email, firstName, isSignIn },
-    }),
-
   getMe: (token: string) =>
     request<{
       user: UserProfile;

@@ -7,7 +7,6 @@ import { IconCircleButton, PrimaryButton } from '../../components/Buttons';
 import { VerifiedBadge } from '../../components/VerifiedBadge';
 import { SafetyActionSheet } from '../../components/SafetyActionSheet';
 import { useApp } from '../../store/AppContext';
-import { DISCOVER_PROFILES_SEED } from '../../services/mockData';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 
 export default function ExpandedProfileScreen() {
@@ -32,7 +31,6 @@ export default function ExpandedProfileScreen() {
     : discoverProfiles.find((p) => p.id === id) ||
       connections.find((c) => c.profile.id === id)?.profile ||
       conversations.find((c) => c.participant.id === id)?.participant ||
-      DISCOVER_PROFILES_SEED.find((p) => p.id === id) ||
       currentUser;
 
   const sharedInterests = currentUser.interests.filter((i) =>

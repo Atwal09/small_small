@@ -83,11 +83,6 @@ interface AppContextValue {
     redirectUri: string,
   ) => Promise<{ authUrl: string; callbackUrl: string }>;
   completeGoogleOAuthCode: (code: string) => Promise<AuthSession>;
-  completeGoogleAuth: (
-    isSignIn: boolean,
-    email?: string,
-    firstName?: string,
-  ) => Promise<AuthSession>;
   updateCurrentUser: (
     patch: Partial<UserProfile> & { onboardingStage?: OnboardingStage },
   ) => Promise<void>;
@@ -507,19 +502,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return res.session;
   };
 
-  const completeGoogleAuth = async (
-    isSignIn: boolean,
-    email = 'ananya.sharma@gmail.com',
-    firstName = 'Ananya',
-  ): Promise<AuthSession> => {
-    const res = await api.signInWithGoogle(email, firstName, isSignIn);
-    setBackendReachable(true);
-    setCurrentUser(res.user);
-    setSafetySettings(res.safetySettings);
-    await persistSession(res.session);
-    return res.session;
-  };
-
   const updateCurrentUser = async (
     patch: Partial<UserProfile> & { onboardingStage?: OnboardingStage },
   ) => {
@@ -859,7 +841,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         completeOtpAuth,
         startGoogleOAuth,
         completeGoogleOAuthCode,
-        completeGoogleAuth,
         updateCurrentUser,
         setOnboardingStage,
         verifySelfie,
