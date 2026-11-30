@@ -16,6 +16,7 @@
     },
     "android": {
       "package": "com.affordating.app",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#FF5459",
         "foregroundImage": "./assets/android-icon-foreground.png",
