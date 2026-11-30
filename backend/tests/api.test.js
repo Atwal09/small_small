@@ -8,6 +8,7 @@ const { io: createClientSocket } = require('../../small_small/node_modules/socke
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'affordating-test-'));
 process.env.DB_FILE = path.join(tmpDir, 'db.json');
 process.env.ALLOW_DEV_OTP = 'true';
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || '';
 
 const { resetDbForTests, getStore } = require('../src/db');
 const { startServer } = require('../src/server');

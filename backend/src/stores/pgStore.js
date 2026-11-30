@@ -119,18 +119,28 @@ class PgStore {
 
   async init() {
     if (this.initialized) return;
-    const pool = this.getPool();
-    const schemaSql = fs.readFileSync(
-      path.join(__dirname, '..', 'schema.sql'),
-      'utf8',
-    );
-    await pool.query(schemaSql);
+    if (this._initPromise) return this._initPromise;
 
-    const { rows } = await pool.query('SELECT COUNT(*)::int AS cnt FROM users');
-    if (rows[0].cnt === 0) {
-      await this._insertSeed(createInitialSeed());
+    this._initPromise = (async () => {
+      const pool = this.getPool();
+      const schemaSql = fs.readFileSync(
+        path.join(__dirname, '..', 'schema.sql'),
+        'utf8',
+      );
+      await pool.query(schemaSql);
+      this.initialized = true;
+
+      const { rows } = await pool.query('SELECT COUNT(*)::int AS cnt FROM users');
+      if (rows[0].cnt === 0) {
+        await this._insertSeed(createInitialSeed());
+      }
+    })();
+
+    try {
+      await this._initPromise;
+    } finally {
+      this._initPromise = null;
     }
-    this.initialized = true;
   }
 
   async _insertSeed(seed) {
