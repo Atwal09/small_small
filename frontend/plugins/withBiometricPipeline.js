@@ -361,7 +361,8 @@ function withBiometricPipeline(config) {
       if (!existingProguard.includes('com.google.mlkit')) {
         const rules = [
           '',
-          '# ML Kit / VisionCamera keep rules for R8 release builds',
+          '# ML Kit / TFLite / VisionCamera keep rules for R8 release builds',
+          '-dontwarn org.tensorflow.lite.gpu.**',
           '-dontwarn com.google.mlkit.**',
           '-keep class com.affordating.app.biometric.** { *; }',
           '-keep class com.google.mlkit.** { *; }',
