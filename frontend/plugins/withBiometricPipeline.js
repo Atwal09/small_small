@@ -497,11 +497,12 @@ function withBiometricPipeline(config) {
 
       const proguardPath = path.join(mod.modRequest.platformProjectRoot, 'app', 'proguard-rules.pro');
       const existingProguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, 'utf8') : '';
-      if (!existingProguard.includes('com.google.mediapipe')) {
+      if (!existingProguard.includes('com.google.mediapipe.proto')) {
         const rules = [
           '',
           '# MediaPipe / TFLite / VisionCamera keep rules for R8 release builds',
           '-dontwarn org.tensorflow.lite.gpu.**',
+          '-dontwarn com.google.mediapipe.proto.**',
           '-keep class com.affordating.app.biometric.** { *; }',
           '-keep class com.google.mediapipe.** { *; }',
           '-keep class com.google.protobuf.** { *; }',
