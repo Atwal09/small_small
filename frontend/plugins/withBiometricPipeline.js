@@ -7,6 +7,7 @@ const {
 } = require('@expo/config-plugins');
 
 const MEDIAPIPE_DEP = "implementation 'com.google.mediapipe:tasks-vision:0.10.21'";
+const CAMERA_CORE_DEP = "implementation 'androidx.camera:camera-core:1.4.1'";
 
 const BIOMETRIC_FRAME_PROCESSOR_JAVA = `package com.affordating.app.biometric;
 
@@ -94,7 +95,14 @@ public class BiometricFrameProcessorPlugin extends FrameProcessorPlugin {
     Map<String, Object> result = new HashMap<>();
     result.put("timestampMs", (double) now);
 
-    Image mediaImage = frame.getImage();
+    Image mediaImage = null;
+    try {
+      mediaImage = frame.getImage();
+    } catch (Throwable t) {
+      result.put("faceCount", 0);
+      result.put("framingStatus", "NO_FACE");
+      return result;
+    }
     if (mediaImage == null) {
       result.put("faceCount", 0);
       result.put("framingStatus", "NO_FACE");
@@ -114,10 +122,8 @@ public class BiometricFrameProcessorPlugin extends FrameProcessorPlugin {
     result.put("lumaStd", opticalMetrics[1]);
     result.put("specularRatio", opticalMetrics[2]);
 
-    Context ctx = frame.getImageProxy() != null ? null : null;
-    FaceLandmarker landmarker = BiometricModule.getAppContext() != null
-        ? getOrCreateLandmarker(BiometricModule.getAppContext())
-        : null;
+    Context ctx = BiometricModule.getAppContext();
+    FaceLandmarker landmarker = ctx != null ? getOrCreateLandmarker(ctx) : null;
 
     if (landmarker == null) {
       result.put("modelReady", false);
@@ -385,7 +391,7 @@ function withBiometricPipeline(config) {
     if (!mod.modResults.contents.includes('com.google.mediapipe:tasks-vision')) {
       mod.modResults.contents = mod.modResults.contents.replace(
         /dependencies\s*\{/,
-        `dependencies {\n    ${MEDIAPIPE_DEP}`,
+        `dependencies {\n    ${MEDIAPIPE_DEP}\n    ${CAMERA_CORE_DEP}`,
       );
     }
     return mod;
@@ -394,21 +400,20 @@ function withBiometricPipeline(config) {
   config = withMainApplication(config, (mod) => {
     const contents = mod.modResults.contents;
     if (!contents.includes('BiometricPackage')) {
-      if (contents.includes('packages.add(') || contents.includes('getPackages()')) {
-        mod.modResults.contents = contents
-          .replace(
-            /(package\s+[\w.]+;?)/,
-            '$1\nimport com.affordating.app.biometric.BiometricPackage;',
-          )
-          .replace(
-            /(List<ReactPackage> packages = new PackageList\(this\)\.getPackages\(\);)/,
-            '$1\n      packages.add(new BiometricPackage());',
-          )
-          .replace(
-            /(PackageList\(this\)\.packages\.apply\s*\{)/,
-            '$1\n              add(BiometricPackage())',
-          );
-      }
+      const isKotlin = mod.modResults.language === 'kt';
+      const importLine = isKotlin
+        ? 'import com.affordating.app.biometric.BiometricPackage'
+        : 'import com.affordating.app.biometric.BiometricPackage;';
+      mod.modResults.contents = contents
+        .replace(/(package\s+[\w.]+;?)/, `$1\n${importLine}`)
+        .replace(
+          /(List<ReactPackage> packages = new PackageList\(this\)\.getPackages\(\);)/,
+          '$1\n      packages.add(new BiometricPackage());',
+        )
+        .replace(
+          /(PackageList\(this\)\.packages\.apply\s*\{)/,
+          '$1\n              add(BiometricPackage())',
+        );
     }
     return mod;
   });
