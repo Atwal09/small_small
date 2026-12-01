@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Animated,
+  AppState,
   BackHandler,
   Easing,
   NativeModules,
@@ -95,6 +96,7 @@ export default function OnboardingStep3() {
   const [nativeMissing, setNativeMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reviewReason, setReviewReason] = useState<string | null>(null);
+  const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
 
   const mountedRef = useRef(true);
   const stableFramesRef = useRef(0);
@@ -110,12 +112,18 @@ export default function OnboardingStep3() {
 
   useEffect(() => {
     mountedRef.current = true;
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (mountedRef.current) {
+        setIsAppActive(nextState === 'active');
+      }
+    });
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       router.replace('/onboarding/step2');
       return true;
     });
     return () => {
       mountedRef.current = false;
+      appStateSub.remove();
       sub.remove();
       AffordatingBiometric?.releaseResources();
       releasePadTfliteModel();
@@ -191,7 +199,7 @@ export default function OnboardingStep3() {
           return;
         }
 
-        setStatusMessage('Downloading compact on-device face model...');
+        setStatusMessage('Starting camera & face verification...');
         const cfg = await getVerificationConfig();
 
         if (AffordatingBiometric) {
@@ -200,7 +208,8 @@ export default function OnboardingStep3() {
             'face_landmarker.task',
           );
         }
-        await loadPadTfliteModel(cfg.padModelUrl);
+        // Load optional PAD TFLite weights in background so camera starts immediately
+        void loadPadTfliteModel(cfg.padModelUrl);
 
         if (!mountedRef.current) return;
         setModelReady(true);
@@ -325,9 +334,9 @@ export default function OnboardingStep3() {
       if (decisionState === 'FACE_DETECTION') {
         stableFramesRef.current += 1;
         setStatusMessage(
-          `Hold steady (${Math.min(5, stableFramesRef.current)}/5)...`,
+          `Hold steady (${Math.min(3, stableFramesRef.current)}/3)...`,
         );
-        if (stableFramesRef.current >= 5 && sessionInfo?.challenges.length) {
+        if (stableFramesRef.current >= 3 && sessionInfo?.challenges.length) {
           trackerRef.current = createChallengeTracker(sessionInfo.challenges[0]);
           setChallengeIndex(0);
           setDecisionState('ACTIVE_CHALLENGE');
@@ -494,6 +503,7 @@ export default function OnboardingStep3() {
                     style={styles.cameraFeed}
                     device={frontDevice}
                     isActive={
+                      isAppActive &&
                       modelReady &&
                       (decisionState === 'FACE_DETECTION' ||
                         decisionState === 'ACTIVE_CHALLENGE')
@@ -504,7 +514,15 @@ export default function OnboardingStep3() {
                 </View>
 
                 <View style={styles.stateBadge}>
-                  <Text style={styles.stateBadgeText}>{decisionState}</Text>
+                  <Text style={styles.stateBadgeText}>
+                    {decisionState === 'FACE_DETECTION'
+                      ? 'STEP 1 · POSITION YOUR FACE'
+                      : decisionState === 'ACTIVE_CHALLENGE'
+                        ? `STEP 2 · CHALLENGE ${challengeIndex + 1} OF ${sessionInfo?.challenges.length ?? 2}`
+                        : decisionState === 'PASSIVE_LIVENESS' || decisionState === 'RESULT_PENDING'
+                          ? 'VERIFYING...'
+                          : decisionState.replace(/_/g, ' ')}
+                  </Text>
                 </View>
 
                 {(currentChallenge?.type === 'TURN_HEAD_LEFT' ||
@@ -523,13 +541,12 @@ export default function OnboardingStep3() {
                   </Animated.View>
                 ) : null}
 
-                {sessionInfo && decisionState === 'ACTIVE_CHALLENGE' ? (
-                  <Text style={styles.stepProgress}>
-                    Challenge {challengeIndex + 1} of {sessionInfo.challenges.length}
+                <Text style={styles.promptText}>{statusMessage}</Text>
+                {decisionState === 'FACE_DETECTION' ? (
+                  <Text style={styles.helperHint}>
+                    Look straight at the front camera in good lighting. Challenges start automatically.
                   </Text>
                 ) : null}
-
-                <Text style={styles.promptText}>{statusMessage}</Text>
 
                 {busy || decisionState === 'PASSIVE_LIVENESS' || decisionState === 'RESULT_PENDING' ? (
                   <ActivityIndicator color={Colors.surface} style={{ marginTop: Spacing.xs }} />
@@ -658,6 +675,12 @@ const styles = StyleSheet.create({
     ...Typography.h3,
     color: Colors.textOnPrimary,
     textAlign: 'center',
+  },
+  helperHint: {
+    ...Typography.caption,
+    color: 'rgba(255,255,255,0.72)',
+    textAlign: 'center',
+    paddingHorizontal: Spacing.sm,
   },
   centerBox: {
     alignItems: 'center',

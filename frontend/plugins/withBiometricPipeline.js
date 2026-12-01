@@ -31,9 +31,11 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
 import com.mrousavy.camera.frameprocessors.Frame;
 import com.mrousavy.camera.frameprocessors.FrameProcessorPlugin;
 import com.mrousavy.camera.frameprocessors.VisionCameraProxy;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.nio.ByteBuffer;
+import java.nio.MappedByteBuffer;
+import java.nio.channels.FileChannel;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,14 +66,38 @@ public class BiometricFrameProcessorPlugin extends FrameProcessorPlugin {
   private FaceLandmarker getOrCreateLandmarker(Context ctx) {
     synchronized (LOCK) {
       if (landmarkerInstance != null) return landmarkerInstance;
-      try {
-        File modelFile = new File(ctx.getFilesDir(), MODEL_FILENAME);
-        if (!modelFile.exists() || modelFile.length() < 10000L) {
+      BaseOptions baseOptions = null;
+      // 1. Prefer bundled APK asset (instant, zero network wait)
+      try (java.io.InputStream assetCheck = ctx.getAssets().open(MODEL_FILENAME)) {
+        if (assetCheck != null) {
+          baseOptions = BaseOptions.builder()
+              .setModelAssetPath(MODEL_FILENAME)
+              .build();
+        }
+      } catch (Throwable ignored) {
+        baseOptions = null;
+      }
+
+      // 2. Fallback to downloaded model in app internal filesDir via ByteBuffer
+      if (baseOptions == null) {
+        try {
+          File modelFile = new File(ctx.getFilesDir(), MODEL_FILENAME);
+          if (!modelFile.exists() || modelFile.length() < 10000L) {
+            return null;
+          }
+          try (FileInputStream fis = new FileInputStream(modelFile);
+               FileChannel channel = fis.getChannel()) {
+            MappedByteBuffer buffer = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
+            baseOptions = BaseOptions.builder()
+                .setModelAssetBuffer(buffer)
+                .build();
+          }
+        } catch (Throwable t) {
           return null;
         }
-        BaseOptions baseOptions = BaseOptions.builder()
-            .setModelAssetPath(modelFile.getAbsolutePath())
-            .build();
+      }
+
+      try {
         FaceLandmarker.FaceLandmarkerOptions opts =
             FaceLandmarker.FaceLandmarkerOptions.builder()
                 .setBaseOptions(baseOptions)
@@ -360,6 +386,16 @@ public class BiometricModule extends ReactContextBaseJavaModule {
   public void ensureModelDownloaded(String urlString, String filename, Promise promise) {
     new Thread(() -> {
       try {
+        // Fast path: if bundled inside APK assets, return immediately without network I/O
+        try (InputStream assetStream = appContext.getAssets().open(filename)) {
+          if (assetStream != null) {
+            promise.resolve("asset://" + filename);
+            return;
+          }
+        } catch (Exception ignored) {
+          // Not bundled in assets, fall through to cached / download path
+        }
+
         File dest = new File(appContext.getFilesDir(), filename);
         if (dest.exists() && dest.length() > 10000L) {
           promise.resolve(dest.getAbsolutePath());
@@ -494,6 +530,25 @@ function withBiometricPipeline(config) {
         BIOMETRIC_PACKAGE_JAVA,
         'utf8',
       );
+
+      // Bundle face_landmarker.task into android/app/src/main/assets so verification starts instantly
+      const bundledModelSrc = path.join(
+        mod.modRequest.projectRoot,
+        'assets',
+        'models',
+        'face_landmarker.task',
+      );
+      if (fs.existsSync(bundledModelSrc)) {
+        const assetsDir = path.join(
+          mod.modRequest.platformProjectRoot,
+          'app',
+          'src',
+          'main',
+          'assets',
+        );
+        fs.mkdirSync(assetsDir, { recursive: true });
+        fs.copyFileSync(bundledModelSrc, path.join(assetsDir, 'face_landmarker.task'));
+      }
 
       const proguardPath = path.join(mod.modRequest.platformProjectRoot, 'app', 'proguard-rules.pro');
       const existingProguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, 'utf8') : '';
