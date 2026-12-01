@@ -28,8 +28,7 @@
         "android.permission.CAMERA",
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.POST_NOTIFICATIONS",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.POST_NOTIFICATIONS"
       ],
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
@@ -46,14 +45,6 @@
         "expo-notifications",
         {
           "color": "#FF5459"
-        }
-      ],
-      [
-        "expo-camera",
-        {
-          "cameraPermission": "Affordating uses your front camera for on-device face liveness verification.",
-          "recordAudioAndroid": false,
-          "barcodeScannerEnabled": false
         }
       ],
       [
