@@ -54,12 +54,13 @@ const { AffordatingBiometric } = NativeModules as {
   };
 };
 
-let facePlugin: ReturnType<typeof VisionCameraProxy.initFrameProcessorPlugin> | undefined;
-try {
-  facePlugin = VisionCameraProxy.initFrameProcessorPlugin('analyzeFaceBiometrics', {});
-} catch {
-  facePlugin = undefined;
-}
+const facePlugin = (() => {
+  try {
+    return VisionCameraProxy.initFrameProcessorPlugin('analyzeFaceBiometrics', {});
+  } catch {
+    return undefined;
+  }
+})();
 
 let activeFrameHandler: ((t: BiometricFrameTelemetry) => void) | null = null;
 function dispatchBiometricTelemetry(t: BiometricFrameTelemetry) {
@@ -370,9 +371,13 @@ export default function OnboardingStep3() {
     (frame) => {
       'worklet';
       if (!facePlugin) return;
-      const out = facePlugin.call(frame) as BiometricFrameTelemetry | null | undefined;
-      if (out) {
-        reportBiometricToJs(out);
+      try {
+        const out = facePlugin.call(frame) as BiometricFrameTelemetry | null | undefined;
+        if (out) {
+          reportBiometricToJs(out);
+        }
+      } catch {
+        // Prevent native/worklet errors from crashing the camera thread
       }
     },
     [],

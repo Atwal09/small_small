@@ -64,23 +64,27 @@ public class BiometricFrameProcessorPlugin extends FrameProcessorPlugin {
   private FaceLandmarker getOrCreateLandmarker(Context ctx) {
     synchronized (LOCK) {
       if (landmarkerInstance != null) return landmarkerInstance;
-      File modelFile = new File(ctx.getFilesDir(), MODEL_FILENAME);
-      if (!modelFile.exists()) {
+      try {
+        File modelFile = new File(ctx.getFilesDir(), MODEL_FILENAME);
+        if (!modelFile.exists() || modelFile.length() < 10000L) {
+          return null;
+        }
+        BaseOptions baseOptions = BaseOptions.builder()
+            .setModelAssetPath(modelFile.getAbsolutePath())
+            .build();
+        FaceLandmarker.FaceLandmarkerOptions opts =
+            FaceLandmarker.FaceLandmarkerOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.IMAGE)
+                .setNumFaces(2)
+                .setOutputFaceBlendshapes(true)
+                .setOutputFacialTransformationMatrixes(true)
+                .build();
+        landmarkerInstance = FaceLandmarker.createFromOptions(ctx, opts);
+        return landmarkerInstance;
+      } catch (Throwable t) {
         return null;
       }
-      BaseOptions baseOptions = BaseOptions.builder()
-          .setModelAssetPath(modelFile.getAbsolutePath())
-          .build();
-      FaceLandmarker.FaceLandmarkerOptions opts =
-          FaceLandmarker.FaceLandmarkerOptions.builder()
-              .setBaseOptions(baseOptions)
-              .setRunningMode(RunningMode.IMAGE)
-              .setNumFaces(2)
-              .setOutputFaceBlendshapes(true)
-              .setOutputFacialTransformationMatrixes(true)
-              .build();
-      landmarkerInstance = FaceLandmarker.createFromOptions(ctx, opts);
-      return landmarkerInstance;
     }
   }
 
@@ -95,150 +99,192 @@ public class BiometricFrameProcessorPlugin extends FrameProcessorPlugin {
     Map<String, Object> result = new HashMap<>();
     result.put("timestampMs", (double) now);
 
-    Image mediaImage = null;
+    Bitmap bitmap = null;
     try {
-      mediaImage = frame.getImage();
+      Image mediaImage = frame.getImage();
+      if (mediaImage == null) {
+        result.put("faceCount", 0);
+        result.put("framingStatus", "NO_FACE");
+        return result;
+      }
+
+      bitmap = yuv420ToBitmap(mediaImage);
+      if (bitmap == null) {
+        result.put("faceCount", 0);
+        result.put("framingStatus", "NO_FACE");
+        return result;
+      }
+
+      // Compute lightweight optical anti-spoofing metrics on luminance
+      double[] opticalMetrics = computeOpticalMetrics(bitmap);
+      result.put("sharpnessScore", opticalMetrics[0]);
+      result.put("lumaStd", opticalMetrics[1]);
+      result.put("specularRatio", opticalMetrics[2]);
+
+      Context ctx = BiometricModule.getAppContext();
+      FaceLandmarker landmarker = ctx != null ? getOrCreateLandmarker(ctx) : null;
+
+      if (landmarker == null) {
+        result.put("modelReady", false);
+        result.put("faceCount", 0);
+        result.put("framingStatus", "MODEL_LOADING");
+        return result;
+      }
+
+      result.put("modelReady", true);
+      MPImage mpImage = new BitmapImageBuilder(bitmap).build();
+      FaceLandmarkerResult mpResult = landmarker.detect(mpImage);
+
+      int faceCount = mpResult.faceLandmarks().size();
+      result.put("faceCount", faceCount);
+
+      if (faceCount == 0) {
+        result.put("framingStatus", "NO_FACE");
+        return result;
+      }
+      if (faceCount > 1) {
+        result.put("framingStatus", "MULTIPLE_FACES");
+        return result;
+      }
+
+      List<NormalizedLandmark> landmarks = mpResult.faceLandmarks().get(0);
+      result.put("landmarkCount", landmarks.size());
+
+      float minX = 1f, minY = 1f, maxX = 0f, maxY = 0f;
+      for (NormalizedLandmark lm : landmarks) {
+        if (lm.x() < minX) minX = lm.x();
+        if (lm.y() < minY) minY = lm.y();
+        if (lm.x() > maxX) maxX = lm.x();
+        if (lm.y() > maxY) maxY = lm.y();
+      }
+
+      float boxW = maxX - minX;
+      float boxH = maxY - minY;
+      float area = boxW * boxH;
+
+      result.put("boxLeft", (double) minX);
+      result.put("boxTop", (double) minY);
+      result.put("boxRight", (double) maxX);
+      result.put("boxBottom", (double) maxY);
+      result.put("boxArea", (double) area);
+
+      if (minX < 0.03f || maxX > 0.97f || minY < 0.03f || maxY > 0.97f) {
+        result.put("framingStatus", "OUTSIDE_FRAME");
+      } else if (area > 0.56f) {
+        result.put("framingStatus", "TOO_CLOSE");
+      } else if (area < 0.06f) {
+        result.put("framingStatus", "TOO_FAR");
+      } else {
+        result.put("framingStatus", "ONE_FACE_OK");
+      }
+
+      // Track nose tip & chin for 3D motion / static spoof variance checks
+      if (landmarks.size() > 152) {
+        result.put("noseX", (double) landmarks.get(1).x());
+        result.put("noseY", (double) landmarks.get(1).y());
+        result.put("noseZ", (double) landmarks.get(1).z());
+      }
+
+      // Extract key blendshape scores out of 52 blendshapes
+      double blinkLeft = 0.0;
+      double blinkRight = 0.0;
+      if (mpResult.faceBlendshapes().isPresent() && !mpResult.faceBlendshapes().get().isEmpty()) {
+        List<Category> cats = mpResult.faceBlendshapes().get().get(0);
+        result.put("blendshapeCount", cats.size());
+        for (Category c : cats) {
+          String name = c.categoryName();
+          if ("eyeBlinkLeft".equals(name)) blinkLeft = c.score();
+          else if ("eyeBlinkRight".equals(name)) blinkRight = c.score();
+        }
+      }
+      result.put("eyeBlinkLeft", blinkLeft);
+      result.put("eyeBlinkRight", blinkRight);
+
+      // Extract head pose (yaw, pitch, roll in degrees) from 4x4 facial transformation matrix
+      if (mpResult.facialTransformationMatrixes().isPresent()
+          && !mpResult.facialTransformationMatrixes().get().isEmpty()) {
+        float[] m = mpResult.facialTransformationMatrixes().get().get(0);
+        if (m != null && m.length >= 16) {
+          double yawRad = Math.atan2(-m[2], Math.sqrt(m[6] * m[6] + m[10] * m[10]));
+          double pitchRad = Math.atan2(m[6], m[10]);
+          double rollRad = Math.atan2(m[1], m[0]);
+          result.put("yawDeg", Math.toDegrees(yawRad));
+          result.put("pitchDeg", Math.toDegrees(pitchRad));
+          result.put("rollDeg", Math.toDegrees(rollRad));
+        }
+      }
+
+      return result;
     } catch (Throwable t) {
       result.put("faceCount", 0);
       result.put("framingStatus", "NO_FACE");
       return result;
-    }
-    if (mediaImage == null) {
-      result.put("faceCount", 0);
-      result.put("framingStatus", "NO_FACE");
-      return result;
-    }
-
-    Bitmap bitmap = yuvImageToBitmap(mediaImage);
-    if (bitmap == null) {
-      result.put("faceCount", 0);
-      result.put("framingStatus", "NO_FACE");
-      return result;
-    }
-
-    // Compute lightweight optical anti-spoofing metrics on luminance
-    double[] opticalMetrics = computeOpticalMetrics(bitmap);
-    result.put("sharpnessScore", opticalMetrics[0]);
-    result.put("lumaStd", opticalMetrics[1]);
-    result.put("specularRatio", opticalMetrics[2]);
-
-    Context ctx = BiometricModule.getAppContext();
-    FaceLandmarker landmarker = ctx != null ? getOrCreateLandmarker(ctx) : null;
-
-    if (landmarker == null) {
-      result.put("modelReady", false);
-      result.put("faceCount", 0);
-      result.put("framingStatus", "MODEL_LOADING");
-      bitmap.recycle();
-      return result;
-    }
-
-    result.put("modelReady", true);
-    MPImage mpImage = new BitmapImageBuilder(bitmap).build();
-    FaceLandmarkerResult mpResult = landmarker.detect(mpImage);
-    bitmap.recycle();
-
-    int faceCount = mpResult.faceLandmarks().size();
-    result.put("faceCount", faceCount);
-
-    if (faceCount == 0) {
-      result.put("framingStatus", "NO_FACE");
-      return result;
-    }
-    if (faceCount > 1) {
-      result.put("framingStatus", "MULTIPLE_FACES");
-      return result;
-    }
-
-    List<NormalizedLandmark> landmarks = mpResult.faceLandmarks().get(0);
-    result.put("landmarkCount", landmarks.size());
-
-    float minX = 1f, minY = 1f, maxX = 0f, maxY = 0f;
-    for (NormalizedLandmark lm : landmarks) {
-      if (lm.x() < minX) minX = lm.x();
-      if (lm.y() < minY) minY = lm.y();
-      if (lm.x() > maxX) maxX = lm.x();
-      if (lm.y() > maxY) maxY = lm.y();
-    }
-
-    float boxW = maxX - minX;
-    float boxH = maxY - minY;
-    float area = boxW * boxH;
-
-    result.put("boxLeft", (double) minX);
-    result.put("boxTop", (double) minY);
-    result.put("boxRight", (double) maxX);
-    result.put("boxBottom", (double) maxY);
-    result.put("boxArea", (double) area);
-
-    if (minX < 0.03f || maxX > 0.97f || minY < 0.03f || maxY > 0.97f) {
-      result.put("framingStatus", "OUTSIDE_FRAME");
-    } else if (area > 0.56f) {
-      result.put("framingStatus", "TOO_CLOSE");
-    } else if (area < 0.06f) {
-      result.put("framingStatus", "TOO_FAR");
-    } else {
-      result.put("framingStatus", "ONE_FACE_OK");
-    }
-
-    // Track nose tip & chin for 3D motion / static spoof variance checks
-    if (landmarks.size() > 152) {
-      result.put("noseX", (double) landmarks.get(1).x());
-      result.put("noseY", (double) landmarks.get(1).y());
-      result.put("noseZ", (double) landmarks.get(1).z());
-    }
-
-    // Extract key blendshape scores out of 52 blendshapes
-    double blinkLeft = 0.0;
-    double blinkRight = 0.0;
-    if (mpResult.faceBlendshapes().isPresent() && !mpResult.faceBlendshapes().get().isEmpty()) {
-      List<Category> cats = mpResult.faceBlendshapes().get().get(0);
-      result.put("blendshapeCount", cats.size());
-      for (Category c : cats) {
-        String name = c.categoryName();
-        if ("eyeBlinkLeft".equals(name)) blinkLeft = c.score();
-        else if ("eyeBlinkRight".equals(name)) blinkRight = c.score();
+    } finally {
+      if (bitmap != null && !bitmap.isRecycled()) {
+        bitmap.recycle();
       }
     }
-    result.put("eyeBlinkLeft", blinkLeft);
-    result.put("eyeBlinkRight", blinkRight);
-
-    // Extract head pose (yaw, pitch, roll in degrees) from 4x4 facial transformation matrix
-    if (mpResult.facialTransformationMatrixes().isPresent()
-        && !mpResult.facialTransformationMatrixes().get().isEmpty()) {
-      float[] m = mpResult.facialTransformationMatrixes().get().get(0);
-      if (m != null && m.length >= 16) {
-        double yawRad = Math.atan2(-m[2], Math.sqrt(m[6] * m[6] + m[10] * m[10]));
-        double pitchRad = Math.atan2(m[6], m[10]);
-        double rollRad = Math.atan2(m[1], m[0]);
-        result.put("yawDeg", Math.toDegrees(yawRad));
-        result.put("pitchDeg", Math.toDegrees(pitchRad));
-        result.put("rollDeg", Math.toDegrees(rollRad));
-      }
-    }
-
-    return result;
   }
 
-  private static Bitmap yuvImageToBitmap(Image image) {
-    if (image.getFormat() != ImageFormat.YUV_420_888) return null;
+  private static Bitmap yuv420ToBitmap(Image image) {
+    if (image == null || image.getFormat() != ImageFormat.YUV_420_888) return null;
+    int width = image.getWidth();
+    int height = image.getHeight();
+    if (width <= 0 || height <= 0) return null;
+
     Image.Plane[] planes = image.getPlanes();
-    ByteBuffer yBuffer = planes[0].getBuffer();
-    ByteBuffer uBuffer = planes[1].getBuffer();
-    ByteBuffer vBuffer = planes[2].getBuffer();
-    int ySize = yBuffer.remaining();
-    int uSize = uBuffer.remaining();
-    int vSize = vBuffer.remaining();
-    byte[] nv21 = new byte[ySize + uSize + vSize];
-    yBuffer.get(nv21, 0, ySize);
-    vBuffer.get(nv21, ySize, vSize);
-    uBuffer.get(nv21, ySize + vSize, uSize);
-    YuvImage yuvImage = new YuvImage(nv21, ImageFormat.NV21, image.getWidth(), image.getHeight(), null);
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    yuvImage.compressToJpeg(new Rect(0, 0, image.getWidth(), image.getHeight()), 75, out);
-    byte[] jpeg = out.toByteArray();
-    Bitmap raw = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
-    if (raw == null) return null;
+    if (planes == null || planes.length < 3) return null;
+
+    ByteBuffer yBuf = planes[0].getBuffer();
+    ByteBuffer uBuf = planes[1].getBuffer();
+    ByteBuffer vBuf = planes[2].getBuffer();
+    int yRowStride = planes[0].getRowStride();
+    int yPixelStride = planes[0].getPixelStride();
+    int uvRowStride = planes[1].getRowStride();
+    int uvPixelStride = planes[1].getPixelStride();
+    int vRowStride = planes[2].getRowStride();
+    int vPixelStride = planes[2].getPixelStride();
+
+    int step = (width >= 640 || height >= 640) ? 2 : 1;
+    int outW = Math.max(1, width / step);
+    int outH = Math.max(1, height / step);
+    int[] argb = new int[outW * outH];
+
+    int yCap = yBuf.limit();
+    int uCap = uBuf.limit();
+    int vCap = vBuf.limit();
+
+    for (int j = 0; j < outH; j++) {
+      int srcY = j * step;
+      int yRowOffset = srcY * yRowStride;
+      int uvRow = srcY >> 1;
+      int uRowOffset = uvRow * uvRowStride;
+      int vRowOffset = uvRow * vRowStride;
+
+      for (int i = 0; i < outW; i++) {
+        int srcX = i * step;
+        int yIdx = yRowOffset + srcX * yPixelStride;
+        int uvCol = srcX >> 1;
+        int uIdx = uRowOffset + uvCol * uvPixelStride;
+        int vIdx = vRowOffset + uvCol * vPixelStride;
+
+        int y = (yIdx >= 0 && yIdx < yCap) ? (yBuf.get(yIdx) & 0xFF) : 0;
+        int u = (uIdx >= 0 && uIdx < uCap) ? (uBuf.get(uIdx) & 0xFF) - 128 : 0;
+        int v = (vIdx >= 0 && vIdx < vCap) ? (vBuf.get(vIdx) & 0xFF) - 128 : 0;
+
+        int r = y + ((1436 * v) >> 10);
+        int g = y - ((352 * u + 731 * v) >> 10);
+        int b = y + ((1815 * u) >> 10);
+
+        if (r < 0) r = 0; else if (r > 255) r = 255;
+        if (g < 0) g = 0; else if (g > 255) g = 255;
+        if (b < 0) b = 0; else if (b > 255) b = 255;
+
+        argb[j * outW + i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+      }
+    }
+
+    Bitmap raw = Bitmap.createBitmap(argb, outW, outH, Bitmap.Config.ARGB_8888);
     Matrix matrix = new Matrix();
     matrix.postRotate(270);
     Bitmap rotated = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), matrix, true);
@@ -451,12 +497,15 @@ function withBiometricPipeline(config) {
 
       const proguardPath = path.join(mod.modRequest.platformProjectRoot, 'app', 'proguard-rules.pro');
       const existingProguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, 'utf8') : '';
-      if (!existingProguard.includes('org.tensorflow.lite.gpu')) {
+      if (!existingProguard.includes('com.google.mediapipe')) {
         const rules = [
           '',
-          '# MediaPipe / TFLite optional GPU delegate classes not bundled in CPU-only builds',
+          '# MediaPipe / TFLite / VisionCamera keep rules for R8 release builds',
           '-dontwarn org.tensorflow.lite.gpu.**',
           '-keep class com.affordating.app.biometric.** { *; }',
+          '-keep class com.google.mediapipe.** { *; }',
+          '-keep class com.google.protobuf.** { *; }',
+          '-keep class com.mrousavy.camera.** { *; }',
           '',
         ].join('\n');
         fs.writeFileSync(proguardPath, existingProguard + rules, 'utf8');
