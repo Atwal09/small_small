@@ -74,7 +74,7 @@ public class BiometricFrameProcessorPlugin extends FrameProcessorPlugin {
   @Override
   public @Nullable Object callback(@NonNull Frame frame, @Nullable Map<String, Object> params) {
     long now = System.currentTimeMillis();
-    if (now - lastAnalyzedMs < 75L) {
+    if (now - lastAnalyzedMs < 45L) {
       return null;
     }
     lastAnalyzedMs = now;
@@ -140,11 +140,11 @@ public class BiometricFrameProcessorPlugin extends FrameProcessorPlugin {
       result.put("boxArea", (double) area);
       result.put("landmarkCount", 478);
 
-      if (minX < 0.02f || maxX > 0.98f || minY < 0.02f || maxY > 0.98f) {
+      if (minX < 0.005f || maxX > 0.995f || minY < 0.005f || maxY > 0.995f) {
         result.put("framingStatus", "OUTSIDE_FRAME");
-      } else if (area > 0.62f) {
+      } else if (area > 0.68f) {
         result.put("framingStatus", "TOO_CLOSE");
-      } else if (area < 0.05f) {
+      } else if (area < 0.045f) {
         result.put("framingStatus", "TOO_FAR");
       } else {
         result.put("framingStatus", "ONE_FACE_OK");

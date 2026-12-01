@@ -334,9 +334,9 @@ export default function OnboardingStep3() {
       if (decisionState === 'FACE_DETECTION') {
         stableFramesRef.current += 1;
         setStatusMessage(
-          `Hold steady (${Math.min(3, stableFramesRef.current)}/3)...`,
+          `Hold steady (${Math.min(2, stableFramesRef.current)}/2)...`,
         );
-        if (stableFramesRef.current >= 3 && sessionInfo?.challenges.length) {
+        if (stableFramesRef.current >= 2 && sessionInfo?.challenges.length) {
           trackerRef.current = createChallengeTracker(sessionInfo.challenges[0]);
           setChallengeIndex(0);
           setDecisionState('ACTIVE_CHALLENGE');
@@ -346,6 +346,10 @@ export default function OnboardingStep3() {
       }
 
       if (decisionState === 'ACTIVE_CHALLENGE' && trackerRef.current && sessionInfo) {
+        const activeChallenge = sessionInfo.challenges[challengeIndex];
+        if (activeChallenge) {
+          setStatusMessage(activeChallenge.label);
+        }
         const nextTracker = stepChallengeTracker(trackerRef.current, telemetry);
         trackerRef.current = nextTracker;
 
@@ -486,32 +490,36 @@ export default function OnboardingStep3() {
               </View>
             ) : hasPermission && frontDevice ? (
               <>
-                <View
-                  style={[
-                    styles.ovalFrame,
-                    {
-                      borderColor:
-                        framingStatus === 'ONE_FACE_OK'
-                          ? Colors.success
-                          : framingStatus === 'MULTIPLE_FACES'
-                            ? Colors.error
-                            : Colors.accent,
-                    },
-                  ]}
-                >
-                  <Camera
-                    style={styles.cameraFeed}
-                    device={frontDevice}
-                    androidPreviewViewType="texture-view"
-                    resizeMode="cover"
-                    isActive={
-                      isAppActive &&
-                      modelReady &&
-                      (decisionState === 'FACE_DETECTION' ||
-                        decisionState === 'ACTIVE_CHALLENGE')
-                    }
-                    frameProcessor={frameProcessor}
-                    pixelFormat="yuv"
+                <View style={styles.ovalWrapper}>
+                  <View style={styles.ovalMask}>
+                    <Camera
+                      style={styles.cameraFeed}
+                      device={frontDevice}
+                      androidPreviewViewType="texture-view"
+                      resizeMode="cover"
+                      isActive={
+                        isAppActive &&
+                        modelReady &&
+                        (decisionState === 'FACE_DETECTION' ||
+                          decisionState === 'ACTIVE_CHALLENGE')
+                      }
+                      frameProcessor={frameProcessor}
+                      pixelFormat="yuv"
+                    />
+                  </View>
+                  <View
+                    pointerEvents="none"
+                    style={[
+                      styles.ovalRing,
+                      {
+                        borderColor:
+                          framingStatus === 'ONE_FACE_OK'
+                            ? Colors.success
+                            : framingStatus === 'MULTIPLE_FACES'
+                              ? Colors.error
+                              : Colors.accent,
+                      },
+                    ]}
                   />
                 </View>
 
@@ -648,16 +656,35 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: Spacing.sm,
   },
-  ovalFrame: {
+  ovalWrapper: {
+    width: 224,
+    height: 274,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  ovalMask: {
     width: 220,
     height: 270,
-    borderRadius: 110,
-    borderWidth: 3.5,
+    borderRadius: 135,
     overflow: 'hidden',
     backgroundColor: '#1E1615',
   },
+  ovalRing: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: 137,
+    borderWidth: 4,
+  },
   cameraFeed: {
-    flex: 1,
+    position: 'absolute',
+    top: -3,
+    left: -3,
+    right: -3,
+    bottom: -3,
   },
   stateBadge: {
     backgroundColor: 'rgba(255,255,255,0.16)',
