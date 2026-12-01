@@ -109,7 +109,7 @@ async function sendPushToUser(userId, { title, body, data = {} }) {
           ),
           android: {
             priority: 'high',
-            notification: { channelId: 'default' },
+            notification: { channelId: 'default', sound: 'default' },
           },
         });
         sent += 1;

@@ -150,3 +150,155 @@ CREATE TABLE IF NOT EXISTS media_uploads (
   data BYTEA NOT NULL,
   created_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS verification_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  nonce TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'INITIALIZING',
+  challenges JSONB NOT NULL DEFAULT '[]'::jsonb,
+  active_challenge_results JSONB NOT NULL DEFAULT '[]'::jsonb,
+  pad_result JSONB,
+  confidence_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+  risk_indicators JSONB NOT NULL DEFAULT '[]'::jsonb,
+  suspicious_indicators JSONB NOT NULL DEFAULT '[]'::jsonb,
+  failed_reason TEXT,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  manual_review_status TEXT NOT NULL DEFAULT 'none',
+  nonce_consumed BOOLEAN NOT NULL DEFAULT FALSE,
+  expires_at BIGINT NOT NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_verif_user ON verification_sessions(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS verification_audit_logs (
+  id TEXT PRIMARY KEY,
+  verification_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  actor_role TEXT NOT NULL,
+  action TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_users (
+  id TEXT PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'moderator',
+  password_hash TEXT NOT NULL,
+  mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  mfa_secret TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  last_login_at BIGINT,
+  created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_refresh_tokens (
+  token_hash TEXT PRIMARY KEY,
+  admin_id TEXT NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  expires_at BIGINT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS report_cases (
+  report_id TEXT PRIMARY KEY REFERENCES reports(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'open',
+  priority TEXT NOT NULL DEFAULT 'medium',
+  assigned_to TEXT,
+  internal_notes TEXT NOT NULL DEFAULT '',
+  resolution_reason TEXT NOT NULL DEFAULT '',
+  timeline JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_warnings (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  admin_id TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_audiences (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  rules JSONB NOT NULL,
+  rules_summary TEXT NOT NULL DEFAULT '',
+  last_eligible_count INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_campaigns (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  image_url TEXT,
+  deep_link TEXT,
+  channel TEXT NOT NULL DEFAULT 'both',
+  audience_id TEXT,
+  rules JSONB NOT NULL DEFAULT '{}'::jsonb,
+  status TEXT NOT NULL DEFAULT 'draft',
+  scheduled_for BIGINT,
+  eligible_count INTEGER NOT NULL DEFAULT 0,
+  delivered_count INTEGER NOT NULL DEFAULT 0,
+  failed_count INTEGER NOT NULL DEFAULT 0,
+  opened_count INTEGER NOT NULL DEFAULT 0,
+  clicked_count INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL,
+  created_at BIGINT NOT NULL,
+  sent_at BIGINT
+);
+
+CREATE TABLE IF NOT EXISTS in_app_notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  campaign_id TEXT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  image_url TEXT,
+  deep_link TEXT,
+  category TEXT NOT NULL DEFAULT 'announcement',
+  read_at BIGINT,
+  clicked_at BIGINT,
+  created_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_in_app_notif_user ON in_app_notifications(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS app_config (
+  config_key TEXT PRIMARY KEY,
+  config_value JSONB NOT NULL,
+  updated_by TEXT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_config_history (
+  id TEXT PRIMARY KEY,
+  config_key TEXT NOT NULL,
+  previous_value JSONB,
+  new_value JSONB NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id TEXT PRIMARY KEY,
+  admin_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_resource TEXT NOT NULL,
+  previous_value JSONB,
+  new_value JSONB,
+  reason TEXT NOT NULL DEFAULT '',
+  ip_address TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs(created_at DESC);

@@ -21,6 +21,9 @@ function initJobs() {
       if (job.name === 'send-push') {
         const { userId, title, body, data } = job.data;
         await sendPushToUser(userId, { title, body, data });
+      } else if (job.name === 'send-campaign') {
+        const { executeCampaignDelivery } = require('./campaignRunner');
+        await executeCampaignDelivery(job.data.campaignId);
       }
     },
     {
@@ -40,27 +43,60 @@ function initJobs() {
   });
 }
 
-async function enqueuePushNotification(userId, payload) {
+function enqueuePushNotification(userId, payload) {
   if (queue) {
-    try {
-      await queue.add(
-        'send-push',
-        { userId, ...payload },
-        {
-          attempts: 3,
-          backoff: { type: 'exponential', delay: 1000 },
-          removeOnComplete: true,
-          removeOnFail: 50,
-        },
-      );
-      return;
-    } catch (err) {
-      console.warn('[Jobs] Enqueue failed, falling back to direct send:', err.message);
-    }
+    const enqueuePromise = queue.add(
+      'send-push',
+      { userId, ...payload },
+      {
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 1000 },
+        removeOnComplete: true,
+        removeOnFail: 50,
+      },
+    );
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Push enqueue timeout')), 1500),
+    );
+    Promise.race([enqueuePromise, timeoutPromise]).catch((err) => {
+      console.warn('[Jobs] Enqueue fallback:', err.message);
+      sendPushToUser(userId, payload).catch(() => {});
+    });
+    return;
   }
   sendPushToUser(userId, payload).catch((err) => {
     console.warn('[Push fallback]', err.message);
   });
+}
+
+function enqueueCampaignJob(campaignId, delayMs = 0) {
+  const { executeCampaignDelivery } = require('./campaignRunner');
+  if (queue) {
+    queue
+      .add(
+        'send-campaign',
+        { campaignId },
+        {
+          jobId: `campaign_${campaignId}`,
+          delay: Math.max(0, Number(delayMs) || 0),
+          attempts: 2,
+          removeOnComplete: true,
+        },
+      )
+      .catch(() => {
+        if (delayMs <= 0) {
+          executeCampaignDelivery(campaignId).catch(() => {});
+        } else {
+          setTimeout(() => executeCampaignDelivery(campaignId).catch(() => {}), delayMs);
+        }
+      });
+    return;
+  }
+  if (delayMs <= 0) {
+    setImmediate(() => executeCampaignDelivery(campaignId).catch(() => {}));
+  } else {
+    setTimeout(() => executeCampaignDelivery(campaignId).catch(() => {}), delayMs);
+  }
 }
 
 async function closeJobs() {
@@ -81,5 +117,6 @@ async function closeJobs() {
 module.exports = {
   initJobs,
   enqueuePushNotification,
+  enqueueCampaignJob,
   closeJobs,
 };

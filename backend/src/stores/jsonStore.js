@@ -23,6 +23,8 @@ class JsonStore {
 
   _ensureCollections(db) {
     db.deviceTokens = db.deviceTokens || [];
+    db.verificationSessions = db.verificationSessions || [];
+    db.verificationAuditLogs = db.verificationAuditLogs || [];
     return db;
   }
 
@@ -414,6 +416,44 @@ class JsonStore {
   async getDeviceTokensForUser(userId) {
     const db = this._load();
     return (db.deviceTokens || []).filter((t) => t.userId === userId);
+  }
+
+  async saveVerificationSession(entry) {
+    const db = this._load();
+    db.verificationSessions = (db.verificationSessions || []).filter(
+      (s) => s.id !== entry.id,
+    );
+    db.verificationSessions.unshift(entry);
+    this._save();
+    return entry;
+  }
+
+  async getVerificationSession(id) {
+    const db = this._load();
+    return (db.verificationSessions || []).find((s) => s.id === id) || null;
+  }
+
+  async listVerificationSessions() {
+    const db = this._load();
+    return [...(db.verificationSessions || [])].sort(
+      (a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt),
+    );
+  }
+
+  async appendVerificationAuditLog(log) {
+    const db = this._load();
+    db.verificationAuditLogs = db.verificationAuditLogs || [];
+    db.verificationAuditLogs.unshift(log);
+    this._save();
+    return log;
+  }
+
+  async listVerificationAuditLogs(verificationId) {
+    const db = this._load();
+    const logs = db.verificationAuditLogs || [];
+    return verificationId
+      ? logs.filter((l) => l.verificationId === verificationId)
+      : logs;
   }
 
   async listNearbyUsers(meId, { maxDistanceKm = 100, lat, lng } = {}) {

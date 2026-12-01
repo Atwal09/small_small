@@ -65,8 +65,14 @@ router.post(
         const hangouts = await store.getHangouts();
         const sharesHangout = hangouts.some(
           (h) =>
-            (h.hostId === meId || (h.interestedUserIds || []).includes(meId)) &&
-            (h.hostId === targetUserId || (h.interestedUserIds || []).includes(targetUserId)),
+            (h.hostId === meId ||
+              (h.interestedUserIds || []).includes(meId) ||
+              (h.joinRequests || []).some((r) => r.userId === meId && r.status === 'approved')) &&
+            (h.hostId === targetUserId ||
+              (h.interestedUserIds || []).includes(targetUserId) ||
+              (h.joinRequests || []).some(
+                (r) => r.userId === targetUserId && r.status === 'approved',
+              )),
         );
         if (!sharesHangout) {
           return res.status(403).json({
@@ -102,6 +108,9 @@ router.post(
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     const text = String(req.body?.text || '').trim();
+    const clientMessageId = req.body?.clientMessageId
+      ? String(req.body.clientMessageId).slice(0, 64)
+      : undefined;
     if (!text) {
       return res.status(400).json({ error: 'Message cannot be empty.' });
     }
@@ -111,6 +120,18 @@ router.post(
     const conv = await store.getConversationById(id);
     if (!conv || !conv.participantIds.includes(meId)) {
       return res.status(404).json({ error: 'Conversation not found.' });
+    }
+
+    if (clientMessageId) {
+      const existing = (conv.messages || []).find(
+        (m) => m.clientMessageId && m.clientMessageId === clientMessageId && m.senderId === meId,
+      );
+      if (existing) {
+        return res.status(200).json({
+          message: { ...existing, conversationId: conv.id },
+          conversation: await serializeConversation(store, conv, meId, req),
+        });
+      }
     }
 
     const otherId = conv.participantIds.find((uid) => uid !== meId);
@@ -146,6 +167,7 @@ router.post(
       text,
       timestampLabel,
       createdAt: now,
+      ...(clientMessageId ? { clientMessageId } : {}),
     };
 
     const updatedConv = await store.appendMessage(
@@ -166,7 +188,7 @@ router.post(
       message: { ...message, conversationId: conv.id },
     });
 
-    await enqueuePushNotification(otherId, {
+    enqueuePushNotification(otherId, {
       title: req.user.firstName || 'New message',
       body: text,
       data: { type: 'message', conversationId: conv.id },

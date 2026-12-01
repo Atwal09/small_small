@@ -11,11 +11,14 @@ const { asyncHandler } = require('../asyncHandler');
 const router = express.Router();
 
 async function createOrUpgradeMatch(store, userAId, userBId, req) {
-  await store.createMatch(
-    `match_${crypto.randomUUID().slice(0, 8)}`,
-    userAId,
-    userBId,
-  );
+  const alreadyMatched = await store.hasMatch(userAId, userBId);
+  if (!alreadyMatched) {
+    await store.createMatch(
+      `match_${crypto.randomUUID().slice(0, 8)}`,
+      userAId,
+      userBId,
+    );
+  }
 
   let conv = await store.findConversationBetween(userAId, userBId);
   if (!conv) {
@@ -34,36 +37,36 @@ async function createOrUpgradeMatch(store, userAId, userBId, req) {
     conv = await store.getConversationById(conv.id);
   }
 
-  const [userA, userB] = await Promise.all([
-    store.getUserById(userAId),
-    store.getUserById(userBId),
-  ]);
-  if (userA && userB) {
-    const [convB, convA] = await Promise.all([
-      serializeConversation(store, conv, userBId, req),
-      serializeConversation(store, conv, userAId, req),
+  if (!alreadyMatched) {
+    const [userA, userB] = await Promise.all([
+      store.getUserById(userAId),
+      store.getUserById(userBId),
     ]);
-    emitToUser(userBId, 'match:created', {
-      profile: toPublicUser(userA, userBId, req),
-      conversation: convB,
-    });
-    emitToUser(userAId, 'match:created', {
-      profile: toPublicUser(userB, userAId, req),
-      conversation: convA,
-    });
+    if (userA && userB) {
+      const [convB, convA] = await Promise.all([
+        serializeConversation(store, conv, userBId, req),
+        serializeConversation(store, conv, userAId, req),
+      ]);
+      emitToUser(userBId, 'match:created', {
+        profile: toPublicUser(userA, userBId, req),
+        conversation: convB,
+      });
+      emitToUser(userAId, 'match:created', {
+        profile: toPublicUser(userB, userAId, req),
+        conversation: convA,
+      });
 
-    await Promise.all([
       enqueuePushNotification(userBId, {
         title: "It's a Match!",
         body: `You and ${userA.firstName || 'someone'} liked each other.`,
         data: { type: 'match', conversationId: conv.id },
-      }),
+      });
       enqueuePushNotification(userAId, {
         title: "It's a Match!",
         body: `You and ${userB.firstName || 'someone'} liked each other.`,
         data: { type: 'match', conversationId: conv.id },
-      }),
-    ]);
+      });
+    }
   }
 
   return conv;
@@ -78,7 +81,9 @@ router.get(
     const maxDistanceKm = Math.max(1, Math.min(200, Number(req.query.maxDistanceKm || 100)));
     const ageMin = Number(req.query.ageMin || 18);
     const ageMax = Number(req.query.ageMax || 99);
-    const intent = String(req.query.intent || 'All');
+    const intent = String(
+      req.query.intent || req.user.safetySettings?.intentPreference || 'All',
+    );
     const genderPref = String(
       req.query.genderPreference || req.user.safetySettings?.genderPreference || 'Everyone',
     );
@@ -126,11 +131,12 @@ router.get(
       if (intent !== 'All' && !(u.openTo || []).includes(intent)) continue;
 
       if (genderPref !== 'Everyone') {
-        const g = (u.gender || '').toLowerCase();
-        if (genderPref === 'Women' && g !== 'woman') continue;
-        if (genderPref === 'Men' && g !== 'man') continue;
-        if (genderPref === 'Non-binary' && g === 'woman') continue;
-        if (genderPref === 'Non-binary' && g === 'man') continue;
+        const g = (u.gender || '').toLowerCase().trim();
+        const isFemale = g === 'woman' || g === 'female';
+        const isMale = g === 'man' || g === 'male';
+        if (genderPref === 'Women' && !isFemale) continue;
+        if (genderPref === 'Men' && !isMale) continue;
+        if (genderPref === 'Non-binary' && (isFemale || isMale)) continue;
       }
 
       const pub = toPublicUser(u, meId, req);
@@ -188,7 +194,11 @@ router.post(
       });
     }
 
-    await enqueuePushNotification(targetUserId, {
+    emitToUser(targetUserId, 'like:received', {
+      fromUser: toPublicUser(req.user, targetUserId, req),
+    });
+
+    enqueuePushNotification(targetUserId, {
       title: 'Someone liked you!',
       body: `${req.user.firstName || 'Someone nearby'} liked your profile on Affordating.`,
       data: { type: 'like', fromUserId: meId },

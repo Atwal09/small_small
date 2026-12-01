@@ -8,6 +8,7 @@ const {
   toPublicUser,
 } = require('../serializers');
 const { enqueuePushNotification } = require('../services/jobs');
+const { emitToUser, emitToAll } = require('../realtime');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
@@ -195,8 +196,11 @@ router.post(
       createdAt: Date.now(),
     });
 
+    const serialized = await serializeHangout(store, hangout, req.user.id, req);
+    emitToAll('hangout:created', { hangoutId: hangout.id });
+
     res.status(201).json({
-      hangout: await serializeHangout(store, hangout, req.user.id, req),
+      hangout: serialized,
     });
   }),
 );
@@ -251,12 +255,17 @@ router.post(
     }
 
     const updated = await store.updateHangout(h.id, { joinRequests: requests });
-    await enqueuePushNotification(h.hostId, {
+    const [requesterHangout, hostHangout] = await Promise.all([
+      serializeHangout(store, updated, meId, req),
+      serializeHangout(store, updated, h.hostId, req),
+    ]);
+    emitToUser(h.hostId, 'hangout:updated', { hangout: hostHangout });
+    enqueuePushNotification(h.hostId, {
       title: 'New Hangout Request',
       body: `${req.user.firstName || 'Someone'} asked to join "${h.title}".`,
       data: { type: 'hangout_request', hangoutId: h.id },
     });
-    res.json({ hangout: await serializeHangout(store, updated, meId, req) });
+    res.json({ hangout: requesterHangout });
   }),
 );
 
@@ -283,8 +292,28 @@ router.post(
     }
 
     requests[targetIdx] = { ...requests[targetIdx], status: decision };
-    const updated = await store.updateHangout(h.id, { joinRequests: requests });
-    res.json({ hangout: await serializeHangout(store, updated, req.user.id, req) });
+    const nextInterested = [...(h.interestedUserIds || [])];
+    if (decision === 'approved' && !nextInterested.includes(userId)) {
+      nextInterested.push(userId);
+    }
+    const updated = await store.updateHangout(h.id, {
+      joinRequests: requests,
+      interestedUserIds: nextInterested,
+    });
+    const [hostHangout, requesterHangout] = await Promise.all([
+      serializeHangout(store, updated, req.user.id, req),
+      serializeHangout(store, updated, userId, req),
+    ]);
+    emitToUser(userId, 'hangout:updated', { hangout: requesterHangout });
+    enqueuePushNotification(userId, {
+      title: decision === 'approved' ? 'Hangout Request Approved!' : 'Hangout Update',
+      body:
+        decision === 'approved'
+          ? `${req.user.firstName || 'The host'} approved your request to join "${h.title}". You can now message them!`
+          : `Your request to join "${h.title}" was declined.`,
+      data: { type: 'hangout_decision', hangoutId: h.id },
+    });
+    res.json({ hangout: hostHangout });
   }),
 );
 

@@ -11,6 +11,24 @@ const router = express.Router();
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+function computeRequiredOnboardingStage(user) {
+  if (
+    !user.firstName ||
+    !user.dateOfBirth ||
+    !Array.isArray(user.photos) ||
+    user.photos.length < 2
+  ) {
+    return 1;
+  }
+  if (user.onboardingStage === 2) {
+    return 2;
+  }
+  if (!user.isVerified || user.onboardingStage === 3 || user.onboardingStage === 1) {
+    return 3;
+  }
+  return 'complete';
+}
+
 function normalizeContact(provider, contact) {
   const trimmed = String(contact || '').trim();
   return provider === 'email' ? trimmed.toLowerCase() : trimmed.replace(/\s+/g, ' ');
@@ -53,7 +71,7 @@ async function upsertGoogleUser(store, { email, firstName, lastName, photoUrl, i
       id: newId,
       phone: '',
       email: normalizedEmail,
-      onboardingStage: isSignIn ? 'complete' : 1,
+      onboardingStage: 1,
       firstName: cleanFirst.slice(0, 24),
       lastName: lastName ? String(lastName).trim().slice(0, 24) : undefined,
       username: `${cleanFirst.toLowerCase().replace(/[^a-z0-9]/g, '') || 'user'}_${crypto.randomInt(100, 999)}`.slice(0, 20),
@@ -102,6 +120,10 @@ async function upsertGoogleUser(store, { email, firstName, lastName, photoUrl, i
     }
     if (highResPhoto && (!Array.isArray(user.photos) || user.photos.length === 0)) {
       patch.photos = [highResPhoto];
+    }
+    const requiredStage = computeRequiredOnboardingStage({ ...user, ...patch });
+    if (user.onboardingStage !== requiredStage) {
+      patch.onboardingStage = requiredStage;
     }
     user = await store.updateUser(user.id, patch);
   }
@@ -273,6 +295,11 @@ router.post(
             }
           : {}),
       });
+    }
+
+    const requiredStage = computeRequiredOnboardingStage(user);
+    if (user.onboardingStage !== requiredStage) {
+      user = await store.updateUser(user.id, { onboardingStage: requiredStage });
     }
 
     const token = signToken({ userId: user.id, provider });
@@ -534,11 +561,17 @@ router.get(
   '/me',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const blockedUserIds = await getStore().getBlockedIdsBy(req.user.id);
+    const store = getStore();
+    const requiredStage = computeRequiredOnboardingStage(req.user);
+    const currentUser =
+      req.user.onboardingStage !== requiredStage
+        ? await store.updateUser(req.user.id, { onboardingStage: requiredStage })
+        : req.user;
+    const blockedUserIds = await store.getBlockedIdsBy(req.user.id);
     res.json({
-      user: toPublicUser(req.user, req.user.id, req),
-      onboardingStage: req.user.onboardingStage,
-      safetySettings: req.user.safetySettings,
+      user: toPublicUser(currentUser, currentUser.id, req),
+      onboardingStage: requiredStage,
+      safetySettings: currentUser.safetySettings,
       blockedUserIds,
     });
   }),

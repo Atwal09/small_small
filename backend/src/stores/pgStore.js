@@ -862,6 +862,113 @@ class PgStore {
     }));
   }
 
+  async saveVerificationSession(entry) {
+    await this.init();
+    await this.getPool().query(
+      `INSERT INTO verification_sessions (
+        id, user_id, nonce, status, challenges, active_challenge_results, pad_result,
+        confidence_score, risk_indicators, suspicious_indicators, failed_reason,
+        retry_count, manual_review_status, nonce_consumed, expires_at, created_at, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+      ON CONFLICT (id) DO UPDATE SET
+        nonce = EXCLUDED.nonce,
+        status = EXCLUDED.status,
+        challenges = EXCLUDED.challenges,
+        active_challenge_results = EXCLUDED.active_challenge_results,
+        pad_result = EXCLUDED.pad_result,
+        confidence_score = EXCLUDED.confidence_score,
+        risk_indicators = EXCLUDED.risk_indicators,
+        suspicious_indicators = EXCLUDED.suspicious_indicators,
+        failed_reason = EXCLUDED.failed_reason,
+        retry_count = EXCLUDED.retry_count,
+        manual_review_status = EXCLUDED.manual_review_status,
+        nonce_consumed = EXCLUDED.nonce_consumed,
+        expires_at = EXCLUDED.expires_at,
+        updated_at = EXCLUDED.updated_at`,
+      [
+        entry.id,
+        entry.userId,
+        entry.nonce,
+        entry.status,
+        JSON.stringify(entry.challenges || []),
+        JSON.stringify(entry.activeChallengeResults || []),
+        entry.padResult ? JSON.stringify(entry.padResult) : null,
+        Number(entry.confidenceScore || 0),
+        JSON.stringify(entry.riskIndicators || []),
+        JSON.stringify(entry.suspiciousIndicators || []),
+        entry.failedReason || null,
+        Number(entry.retryCount || 0),
+        entry.manualReviewStatus || 'none',
+        Boolean(entry.nonceConsumed),
+        entry.expiresAt,
+        entry.createdAt,
+        entry.updatedAt,
+      ],
+    );
+    return entry;
+  }
+
+  async getVerificationSession(id) {
+    await this.init();
+    const { rows } = await this.getPool().query(
+      'SELECT * FROM verification_sessions WHERE id = $1',
+      [id],
+    );
+    return rows[0] ? mapVerificationRow(rows[0]) : null;
+  }
+
+  async listVerificationSessions() {
+    await this.init();
+    const { rows } = await this.getPool().query(
+      'SELECT * FROM verification_sessions ORDER BY updated_at DESC LIMIT 200',
+    );
+    return rows.map(mapVerificationRow);
+  }
+
+  async appendVerificationAuditLog(log) {
+    await this.init();
+    await this.getPool().query(
+      `INSERT INTO verification_audit_logs (
+        id, verification_id, user_id, actor_id, actor_role, action, reason, metadata, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [
+        log.id,
+        log.verificationId,
+        log.userId,
+        log.actorId,
+        log.actorRole,
+        log.action,
+        log.reason || '',
+        JSON.stringify(log.metadata || {}),
+        log.createdAt,
+      ],
+    );
+    return log;
+  }
+
+  async listVerificationAuditLogs(verificationId) {
+    await this.init();
+    const { rows } = verificationId
+      ? await this.getPool().query(
+          'SELECT * FROM verification_audit_logs WHERE verification_id = $1 ORDER BY created_at DESC',
+          [verificationId],
+        )
+      : await this.getPool().query(
+          'SELECT * FROM verification_audit_logs ORDER BY created_at DESC LIMIT 300',
+        );
+    return rows.map((r) => ({
+      id: r.id,
+      verificationId: r.verification_id,
+      userId: r.user_id,
+      actorId: r.actor_id,
+      actorRole: r.actor_role,
+      action: r.action,
+      reason: r.reason,
+      metadata: r.metadata || {},
+      createdAt: Number(r.created_at),
+    }));
+  }
+
   async listNearbyUsers(meId, { maxDistanceKm = 100, lat, lng } = {}) {
     await this.init();
     if (typeof lat === 'number' && typeof lng === 'number') {
@@ -891,6 +998,32 @@ class PgStore {
       (u) => u.id !== meId && (u.distanceKm ?? 1.5) <= maxDistanceKm,
     );
   }
+}
+
+function mapVerificationRow(r) {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    nonce: r.nonce,
+    status: r.status,
+    challenges: Array.isArray(r.challenges) ? r.challenges : [],
+    activeChallengeResults: Array.isArray(r.active_challenge_results)
+      ? r.active_challenge_results
+      : [],
+    padResult: r.pad_result || null,
+    confidenceScore: Number(r.confidence_score || 0),
+    riskIndicators: Array.isArray(r.risk_indicators) ? r.risk_indicators : [],
+    suspiciousIndicators: Array.isArray(r.suspicious_indicators)
+      ? r.suspicious_indicators
+      : [],
+    failedReason: r.failed_reason || null,
+    retryCount: Number(r.retry_count || 0),
+    manualReviewStatus: r.manual_review_status || 'none',
+    nonceConsumed: Boolean(r.nonce_consumed),
+    expiresAt: Number(r.expires_at),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
 }
 
 module.exports = { PgStore };

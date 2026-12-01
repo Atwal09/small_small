@@ -54,6 +54,11 @@ function emitToUser(userId, event, payload) {
   ioInstance.to(`user:${userId}`).emit(event, payload);
 }
 
+function emitToAll(event, payload) {
+  if (!ioInstance) return;
+  ioInstance.emit(event, payload);
+}
+
 function closeSocketIo() {
   if (ioInstance) {
     ioInstance.close();
@@ -64,5 +69,6 @@ function closeSocketIo() {
 module.exports = {
   initSocketIo,
   emitToUser,
+  emitToAll,
   closeSocketIo,
 };

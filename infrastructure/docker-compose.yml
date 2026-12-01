@@ -1,0 +1,22 @@
+services:
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    ports:
+      - "8787:8787"
+    env_file:
+      - ../backend/.env
+    restart: unless-stopped
+
+  admin:
+    build:
+      context: ..
+      dockerfile: infrastructure/Dockerfile.admin
+    ports:
+      - "3001:3001"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8787
+    depends_on:
+      - backend
+    restart: unless-stopped
