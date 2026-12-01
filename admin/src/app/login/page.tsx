@@ -7,7 +7,7 @@ import { adminFetch, AdminUserSession, saveAdminTokens } from '@/lib/adminApi';
 
 export default function AdminLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState('Mexico');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [mfaCode, setMfaCode] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
@@ -67,6 +67,8 @@ export default function AdminLoginPage() {
               type="text"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              placeholder="Enter admin username or email"
+              autoComplete="username"
               required
               className="w-full rounded-xl border border-[#eadddd] bg-[#fdf9f8] px-3.5 py-2.5 text-sm focus:border-[#a91d2e] focus:outline-none"
             />
