@@ -502,6 +502,8 @@ export default function OnboardingStep3() {
                   <Camera
                     style={styles.cameraFeed}
                     device={frontDevice}
+                    androidPreviewViewType="texture-view"
+                    resizeMode="cover"
                     isActive={
                       isAppActive &&
                       modelReady &&
