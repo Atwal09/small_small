@@ -448,6 +448,19 @@ function withBiometricPipeline(config) {
         BIOMETRIC_PACKAGE_JAVA,
         'utf8',
       );
+
+      const proguardPath = path.join(mod.modRequest.platformProjectRoot, 'app', 'proguard-rules.pro');
+      const existingProguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, 'utf8') : '';
+      if (!existingProguard.includes('org.tensorflow.lite.gpu')) {
+        const rules = [
+          '',
+          '# MediaPipe / TFLite optional GPU delegate classes not bundled in CPU-only builds',
+          '-dontwarn org.tensorflow.lite.gpu.**',
+          '-keep class com.affordating.app.biometric.** { *; }',
+          '',
+        ].join('\n');
+        fs.writeFileSync(proguardPath, existingProguard + rules, 'utf8');
+      }
       return mod;
     },
   ]);
