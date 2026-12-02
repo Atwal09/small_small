@@ -34,13 +34,22 @@ export interface BackendAuthConfig {
 
 export interface AppNotificationItem {
   id: string;
-  type: 'like' | 'match' | 'message' | 'hangout_request' | 'hangout_approved';
+  type:
+    | 'like'
+    | 'match'
+    | 'message'
+    | 'hangout_request'
+    | 'hangout_approved'
+    | 'hangout_expired'
+    | 'story_expired'
+    | 'verification';
   title: string;
   body: string;
   avatarUrl?: string;
   timeLabel: string;
   createdAt: number;
   route: string;
+  unread?: boolean;
 }
 
 export interface MessageSendValidation {
@@ -323,27 +332,46 @@ export const api = {
       body: patch,
     }),
 
-  uploadImage: (token: string, base64: string, mimeType = 'image/jpeg') =>
-    request<{ relativeUrl: string; url: string }>('/api/uploads', {
+  uploadImage: (token: string, base64: string, mimeType = 'image/jpeg') => {
+    const allowedMimes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+    const normalizedMime = mimeType.toLowerCase().trim();
+    if (!allowedMimes.has(normalizedMime)) {
+      return Promise.reject(
+        new ApiError('Unsupported image format. Please use JPG, PNG, or WEBP.', 400, 'INVALID_IMAGE_MIME'),
+      );
+    }
+    if (!base64 || base64.length > 8_500_000) {
+      return Promise.reject(
+        new ApiError('Image is too large (maximum 6 MB).', 400, 'IMAGE_TOO_LARGE'),
+      );
+    }
+    return request<{ relativeUrl: string; url: string }>('/api/uploads', {
       method: 'POST',
       token,
-      body: { base64, mimeType },
+      body: { base64, mimeType: normalizedMime },
       timeoutMs: 20000,
-    }),
+    });
+  },
 
   getDiscover: (token: string, filters: DiscoveryFilters) => {
-    const qs = new URLSearchParams({
+    const params: Record<string, string> = {
       maxDistanceKm: String(filters.maxDistanceKm),
       ageMin: String(filters.ageMin),
       ageMax: String(filters.ageMax),
       intent: filters.intent,
       genderPreference: filters.genderPreference || 'Everyone',
       verifiedOnly: String(filters.verifiedOnly),
-    }).toString();
-    return request<{ profiles: UserProfile[]; canRewind: boolean }>(
-      `/api/discover?${qs}`,
-      { token },
-    );
+    };
+    if (filters.showMeIdentities && filters.showMeIdentities.length > 0) {
+      params.identities = filters.showMeIdentities.join(',');
+    }
+    const qs = new URLSearchParams(params).toString();
+    return request<{
+      profiles: UserProfile[];
+      canRewind: boolean;
+      freeRewindsRemaining?: number;
+      rewindLimit?: number;
+    }>(`/api/discover?${qs}`, { token });
   },
 
   likeProfile: (token: string, targetUserId: string) =>
@@ -369,6 +397,8 @@ export const api = {
       ok: boolean;
       restoredProfile: UserProfile | null;
       canRewind: boolean;
+      freeRewindsRemaining?: number;
+      rewindLimit?: number;
     }>('/api/discover/rewind', { method: 'POST', token }),
 
   getConnections: (token: string) =>
@@ -424,7 +454,10 @@ export const api = {
     ),
 
   getStories: (token: string) =>
-    request<{ stories: NearbyStory[] }>('/api/explore/stories', { token }),
+    request<{ stories: NearbyStory[]; archivedStories?: NearbyStory[] }>(
+      '/api/explore/stories',
+      { token },
+    ),
 
   createStory: (token: string, imageUrl: string, caption: string) =>
     request<{ story: NearbyStory }>('/api/explore/stories', {
@@ -433,6 +466,12 @@ export const api = {
       body: { imageUrl, caption },
     }),
 
+  deleteStory: (token: string, storyId: string) =>
+    request<{ ok: boolean }>(
+      `/api/explore/stories/${encodeURIComponent(storyId)}`,
+      { method: 'DELETE', token },
+    ),
+
   viewStory: (token: string, storyId: string) =>
     request<{ ok: boolean }>(
       `/api/explore/stories/${encodeURIComponent(storyId)}/view`,
@@ -440,7 +479,16 @@ export const api = {
     ),
 
   getHangouts: (token: string) =>
-    request<{ hangouts: Hangout[] }>('/api/explore/hangouts', { token }),
+    request<{ hangouts: Hangout[]; archivedHangouts?: Hangout[] }>(
+      '/api/explore/hangouts',
+      { token },
+    ),
+
+  deleteHangout: (token: string, hangoutId: string) =>
+    request<{ ok: boolean }>(
+      `/api/explore/hangouts/${encodeURIComponent(hangoutId)}`,
+      { method: 'DELETE', token },
+    ),
 
   createHangout: (
     token: string,
@@ -509,9 +557,19 @@ export const api = {
     }),
 
   getNotifications: (token: string) =>
-    request<{ notifications: AppNotificationItem[] }>('/api/notifications', {
+    request<{
+      notifications: AppNotificationItem[];
+      unreadCount?: number;
+      lastSeenAt?: number;
+    }>('/api/notifications', {
       token,
     }),
+
+  markNotificationsRead: (token: string) =>
+    request<{ ok: boolean; unreadCount: number; lastSeenAt: number }>(
+      '/api/notifications/mark-read',
+      { method: 'POST', token },
+    ),
 
   registerPushToken: (token: string, pushToken: string, platform = 'android') =>
     request<{ ok: boolean }>('/api/notifications/register', {

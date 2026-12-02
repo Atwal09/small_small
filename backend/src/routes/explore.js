@@ -60,16 +60,38 @@ router.get(
   asyncHandler(async (req, res) => {
     const store = getStore();
     const meId = req.user.id;
-    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
-    const active = await store.getActiveStories(cutoff);
+    const now = Date.now();
+    const fiveDaysAgo = now - 5 * 24 * 60 * 60 * 1000;
+    const all = await store.getActiveStories(fiveDaysAgo);
 
     const stories = [];
-    for (const s of active) {
+    const archivedStories = [];
+    for (const s of all) {
       if (await store.isBlockedBetween(meId, s.userId)) continue;
       const owner = await store.getUserById(s.userId);
       if (!owner) continue;
       const expiryHours = Number(owner.safetySettings?.storyExpiryHours || 24);
-      if (Date.now() - Number(s.createdAt) > expiryHours * 3600 * 1000) continue;
+      const expiresAt = s.expiresAt || Number(s.createdAt) + expiryHours * 3600 * 1000;
+      const archiveExpiresAt = s.archiveExpiresAt || expiresAt + 3 * 24 * 60 * 60 * 1000;
+
+      if (now >= expiresAt) {
+        if (s.userId === meId && now < archiveExpiresAt) {
+          archivedStories.push({
+            id: s.id,
+            userId: s.userId,
+            userName: 'You',
+            avatarUrl: resolveMediaUrl(req, owner.photos?.[0] || ''),
+            storyImageUrl: resolveMediaUrl(req, s.imageUrl),
+            caption: s.caption || '',
+            timeAgoLabel: formatTimeAgo(s.createdAt),
+            expiresInHours: expiryHours,
+            archivedUntil: archiveExpiresAt,
+            viewed: true,
+          });
+        }
+        continue;
+      }
+
       stories.push({
         id: s.id,
         userId: s.userId,
@@ -79,11 +101,12 @@ router.get(
         caption: s.caption || '',
         timeAgoLabel: formatTimeAgo(s.createdAt),
         expiresInHours: expiryHours,
+        expiresAt,
         viewed: (s.viewedBy || []).includes(meId),
       });
     }
 
-    res.json({ stories });
+    res.json({ stories, archivedStories });
   }),
 );
 
@@ -92,22 +115,32 @@ router.post(
   requireAuth,
   asyncHandler(async (req, res) => {
     const { imageUrl, caption } = req.body || {};
-    if (!imageUrl) {
-      return res.status(400).json({ error: 'Story image URL is required.' });
+    if (!imageUrl || typeof imageUrl !== 'string' || imageUrl.startsWith('file://')) {
+      return res.status(400).json({ error: 'Uploaded story image URL is required.' });
     }
     const cleanCaption = String(caption || '').trim().slice(0, 120);
     if (/https?:\/\/|www\./i.test(cleanCaption)) {
       return res.status(400).json({ error: 'Links are not allowed in story captions.' });
     }
 
+    const now = Date.now();
+    const expiryHours = Number(req.user.safetySettings?.storyExpiryHours || 24);
+    const expiresAt = now + expiryHours * 3600 * 1000;
+    const archiveExpiresAt = expiresAt + 3 * 24 * 60 * 60 * 1000;
+
     const story = await getStore().createStory({
       id: `s_${crypto.randomUUID().slice(0, 8)}`,
       userId: req.user.id,
       imageUrl,
       caption: cleanCaption,
-      createdAt: Date.now(),
+      createdAt: now,
+      expiresAt,
+      archiveExpiresAt,
+      expiryNotified: false,
       viewedBy: [],
     });
+
+    emitToAll('story:created', { storyId: story.id, userId: req.user.id });
 
     res.status(201).json({
       story: {
@@ -118,7 +151,8 @@ router.post(
         storyImageUrl: resolveMediaUrl(req, story.imageUrl),
         caption: story.caption,
         timeAgoLabel: 'Just now',
-        expiresInHours: Number(req.user.safetySettings?.storyExpiryHours || 24),
+        expiresInHours: expiryHours,
+        expiresAt,
         viewed: false,
       },
     });
@@ -129,10 +163,35 @@ router.post(
   '/stories/:id/view',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const found = await getStore().markStoryViewed(req.params.id, req.user.id);
+    const store = getStore();
+    const all = await store.getActiveStories(0);
+    const target = all.find((s) => s.id === req.params.id);
+    if (!target || (await store.isBlockedBetween(req.user.id, target.userId))) {
+      return res.status(404).json({ error: 'Story not found.' });
+    }
+    const found = await store.markStoryViewed(req.params.id, req.user.id);
     if (!found) {
       return res.status(404).json({ error: 'Story not found.' });
     }
+    res.json({ ok: true });
+  }),
+);
+
+router.delete(
+  '/stories/:id',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const all = await store.getActiveStories(0);
+    const target = all.find((s) => s.id === req.params.id);
+    if (!target) {
+      return res.status(404).json({ error: 'Story not found.' });
+    }
+    if (target.userId !== req.user.id) {
+      return res.status(403).json({ error: 'Only the story creator can delete this story.' });
+    }
+    await store.deleteStory(target.id);
+    emitToAll('story:deleted', { storyId: target.id });
     res.json({ ok: true });
   }),
 );
@@ -143,17 +202,31 @@ router.get(
   asyncHandler(async (req, res) => {
     const store = getStore();
     const meId = req.user.id;
+    const now = Date.now();
     const category = req.query.category;
     const all = await store.getHangouts();
 
     const list = [];
+    const archivedHangouts = [];
     for (const h of all) {
       if (await store.isBlockedBetween(meId, h.hostId)) continue;
       if (category && category !== 'All plans' && h.category !== category) continue;
+      const expiresAt = h.expiresAt || Number(h.createdAt) + 48 * 3600 * 1000;
+      const archiveExpiresAt = h.archiveExpiresAt || expiresAt + 3 * 24 * 60 * 60 * 1000;
+      if (now >= expiresAt) {
+        if (
+          now < archiveExpiresAt &&
+          (h.hostId === meId || (h.interestedUserIds || []).includes(meId))
+        ) {
+          const serialized = await serializeHangout(store, h, meId, req);
+          archivedHangouts.push({ ...serialized, archivedUntil: archiveExpiresAt });
+        }
+        continue;
+      }
       list.push(await serializeHangout(store, h, meId, req));
     }
 
-    res.json({ hangouts: list });
+    res.json({ hangouts: list, archivedHangouts });
   }),
 );
 
@@ -170,6 +243,7 @@ router.post(
       category,
       maxPeople,
       coverImageUrl,
+      durationHours = 24,
     } = req.body || {};
 
     if (!title || !description || !location) {
@@ -177,23 +251,34 @@ router.post(
         .status(400)
         .json({ error: 'Title, description, and location are required.' });
     }
+    if (coverImageUrl && typeof coverImageUrl === 'string' && coverImageUrl.startsWith('file://')) {
+      return res.status(400).json({ error: 'Upload the hangout cover image first.' });
+    }
+
+    const now = Date.now();
+    const hours = Math.max(2, Math.min(72, Number(durationHours) || 24));
+    const expiresAt = now + hours * 3600 * 1000;
+    const archiveExpiresAt = expiresAt + 3 * 24 * 60 * 60 * 1000;
 
     const store = getStore();
     const hangout = await store.createHangout({
       id: `h_${crypto.randomUUID().slice(0, 8)}`,
       hostId: req.user.id,
       distanceKm: 0.4,
-      dateLabel: String(dateLabel || 'Today').trim(),
-      timeLabel: String(timeLabel || '6:00 PM').trim(),
-      location: String(location).trim(),
+      dateLabel: String(dateLabel || 'Today').trim().slice(0, 40),
+      timeLabel: String(timeLabel || '6:00 PM').trim().slice(0, 40),
+      location: String(location).trim().slice(0, 120),
       category: category || 'Walks & Outdoors',
-      title: String(title).trim(),
-      description: String(description).trim(),
+      title: String(title).trim().slice(0, 100),
+      description: String(description).trim().slice(0, 400),
       coverImageUrl: coverImageUrl || undefined,
       maxPeople: Math.max(2, Math.min(20, Number(maxPeople) || 4)),
       interestedUserIds: [req.user.id],
       joinRequests: [],
-      createdAt: Date.now(),
+      expiresAt,
+      archiveExpiresAt,
+      expiryNotified: false,
+      createdAt: now,
     });
 
     const serialized = await serializeHangout(store, hangout, req.user.id, req);
@@ -202,6 +287,24 @@ router.post(
     res.status(201).json({
       hangout: serialized,
     });
+  }),
+);
+
+router.delete(
+  '/hangouts/:id',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const h = await store.getHangoutById(req.params.id);
+    if (!h) {
+      return res.status(404).json({ error: 'Hangout not found.' });
+    }
+    if (h.hostId !== req.user.id) {
+      return res.status(403).json({ error: 'Only the hangout host can delete this hangout.' });
+    }
+    await store.deleteHangout(h.id);
+    emitToAll('hangout:deleted', { hangoutId: h.id });
+    res.json({ ok: true });
   }),
 );
 
@@ -291,6 +394,13 @@ router.post(
       return res.status(404).json({ error: 'Join request not found.' });
     }
 
+    if (decision === 'approved' && requests[targetIdx].status !== 'approved') {
+      const approvedCount = requests.filter((r) => r.status === 'approved').length;
+      if (approvedCount + 1 >= h.maxPeople) {
+        return res.status(400).json({ error: 'This hangout is already at maximum capacity.' });
+      }
+    }
+
     requests[targetIdx] = { ...requests[targetIdx], status: decision };
     const nextInterested = [...(h.interestedUserIds || [])];
     if (decision === 'approved' && !nextInterested.includes(userId)) {
@@ -340,7 +450,7 @@ router.get(
       myRevealed: Boolean(myReveal),
       partner: partner
         ? {
-            id: partner.id,
+            id: revealed ? partner.id : undefined,
             firstName: revealed ? partner.firstName : 'Mystery Match',
             age: partner.age,
             city: partner.city,
@@ -363,6 +473,11 @@ router.post(
     const candidates = [];
     for (const u of allUsers) {
       if (u.id === meId) continue;
+      if (u.safetySettings?.paused) continue;
+      if (u.safetySettings?.blindDateOptIn === false) continue;
+      if (u.safetySettings?.accountStatus === 'suspended' || u.safetySettings?.accountStatus === 'deactivated') {
+        continue;
+      }
       if (await store.isBlockedBetween(meId, u.id)) continue;
       candidates.push(u);
     }
@@ -400,7 +515,6 @@ router.post(
       revealed: false,
       myRevealed: false,
       partner: {
-        id: partner.id,
         firstName: 'Mystery Match',
         age: partner.age,
         city: partner.city,
@@ -457,7 +571,7 @@ router.post(
       conversationId: meta.conversationId,
       partner: partner
         ? {
-            id: partner.id,
+            id: revealed ? partner.id : undefined,
             firstName: revealed ? partner.firstName : 'Mystery Match',
             age: partner.age,
             city: partner.city,

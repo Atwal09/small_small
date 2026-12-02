@@ -13,6 +13,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { ScreenContainer } from '../../components/ScreenContainer';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import { PrimaryButton } from '../../components/Buttons';
+import { NotificationBellButton } from '../../components/NotificationBellButton';
 import { useApp } from '../../store/AppContext';
 import { ConnectionItem } from '../../types/models';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
@@ -145,6 +146,7 @@ export default function ConnectionsScreen() {
     <ScreenContainer edges={['top']}>
       <View style={styles.header}>
         <Text style={styles.title}>Connections</Text>
+        <NotificationBellButton />
       </View>
 
       <SegmentedControl
@@ -192,6 +194,9 @@ export default function ConnectionsScreen() {
 
 const styles = StyleSheet.create({
   header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingVertical: Spacing.sm,
   },
   title: {

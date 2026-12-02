@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   FlatList,
   Image,
@@ -10,113 +10,165 @@ import {
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { ScreenContainer } from '../../components/ScreenContainer';
-import { IconCircleButton, PrimaryButton } from '../../components/Buttons';
+import { SecondaryButton, SelectableChip } from '../../components/Buttons';
+import { NotificationBellButton } from '../../components/NotificationBellButton';
 import { useApp } from '../../store/AppContext';
 import { Conversation } from '../../types/models';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 
 export default function MessagesScreen() {
-  const { isSyncing, conversations, refreshAll, markConversationRead } = useApp();
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const {
+    isSyncing,
+    conversations,
+    typingConversationIds,
+    refreshAll,
+  } = useApp();
+  const [filterMode, setFilterMode] = useState<'all' | 'unread'>('all');
 
-  const requestCount = conversations.filter((c) => c.isRequest).length;
-  const activeThreads = conversations.filter((c) => {
-    if (c.isRequest) return false;
-    if (unreadOnly && c.unreadCount === 0) return false;
-    return true;
-  });
+  const regularChats = useMemo(
+    () => conversations.filter((c) => !c.isRequest),
+    [conversations],
+  );
+  const requestChats = useMemo(
+    () => conversations.filter((c) => c.isRequest),
+    [conversations],
+  );
+  const unreadThreadsCount = useMemo(
+    () => regularChats.filter((c) => c.unreadCount > 0).length,
+    [regularChats],
+  );
 
-  const openChat = (conv: Conversation) => {
-    markConversationRead(conv.id);
-    router.push({ pathname: '/chat/[id]', params: { id: conv.id } });
+  const visibleChats = useMemo(
+    () =>
+      filterMode === 'unread'
+        ? regularChats.filter((c) => c.unreadCount > 0)
+        : regularChats,
+    [filterMode, regularChats],
+  );
+
+  const renderConversation = ({ item }: { item: Conversation }) => {
+    const isTyping = typingConversationIds.includes(item.id);
+    const avatarUri = item.participant.photos?.[0];
+
+    return (
+      <Pressable
+        onPress={() =>
+          router.push({ pathname: '/chat/[id]', params: { id: item.id } })
+        }
+        style={styles.rowCard}
+      >
+        <View style={styles.avatarWrap}>
+          {avatarUri ? (
+            <Image source={{ uri: avatarUri }} style={styles.avatar} />
+          ) : (
+            <View style={[styles.avatar, styles.avatarEmpty]}>
+              <Ionicons name="person" size={22} color={Colors.textSecondary} />
+            </View>
+          )}
+          {item.participant.isOnline ? <View style={styles.onlineDot} /> : null}
+        </View>
+
+        <View style={styles.rowBody}>
+          <View style={styles.rowHeader}>
+            <Text style={styles.name} numberOfLines={1}>
+              {item.participant.firstName}
+              {item.isMutualMatch ? ' · Match' : ''}
+            </Text>
+            <Text style={styles.time}>{item.lastMessageTimeLabel}</Text>
+          </View>
+
+          <View style={styles.previewRow}>
+            <Text
+              style={[
+                styles.preview,
+                (item.unreadCount > 0 || isTyping) && styles.previewUnread,
+              ]}
+              numberOfLines={1}
+            >
+              {isTyping
+                ? 'Typing...'
+                : item.lastMessage || 'Say hello to start chatting'}
+            </Text>
+            {item.unreadCount > 0 ? <View style={styles.unreadDot} /> : null}
+          </View>
+        </View>
+      </Pressable>
+    );
   };
 
   return (
-    <ScreenContainer edges={['top']} constrainFormWidth>
-      <View style={styles.topBar}>
+    <ScreenContainer edges={['top']}>
+      <View style={styles.header}>
         <Text style={styles.title}>Messages</Text>
-        <IconCircleButton
-          icon={
-            <Ionicons
-              name={unreadOnly ? 'filter' : 'options-outline'}
-              size={19}
-              color={unreadOnly ? Colors.primary : Colors.textPrimary}
-            />
-          }
-          onPress={() => setUnreadOnly((v) => !v)}
-          accessibilityLabel="Filter unread messages"
-          size={40}
+        <NotificationBellButton />
+      </View>
+
+      <View style={styles.filterBar}>
+        <SelectableChip
+          label={`All (${regularChats.length})`}
+          selected={filterMode === 'all'}
+          onPress={() => setFilterMode('all')}
+        />
+        <SelectableChip
+          label={`Unread (${unreadThreadsCount})`}
+          selected={filterMode === 'unread'}
+          onPress={() => setFilterMode('unread')}
         />
       </View>
 
-      <Pressable
-        onPress={() => router.push('/message-requests')}
-        style={styles.requestsCard}
-      >
-        <View style={styles.requestsIcon}>
-          <Ionicons name="chatbox-ellipses-outline" size={20} color={Colors.primary} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.requestsTitle}>Message requests</Text>
-          <Text style={styles.requestsSub}>
-            {requestCount} Open Chat {requestCount === 1 ? 'note' : 'notes'} waiting
-          </Text>
-        </View>
-        <Ionicons name="chevron-forward" size={18} color={Colors.textSecondary} />
-      </Pressable>
+      <View style={styles.ttlNotice}>
+        <Ionicons name="time-outline" size={14} color={Colors.textSecondary} />
+        <Text style={styles.ttlNoticeText}>
+          Messages automatically disappear 3 days after they are sent.
+        </Text>
+      </View>
+
+      {requestChats.length > 0 ? (
+        <Pressable
+          onPress={() => router.push('/message-requests')}
+          style={styles.requestsCard}
+        >
+          <View style={styles.requestsIcon}>
+            <Ionicons name="mail-unread-outline" size={18} color={Colors.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.requestsTitle}>
+              Message Requests ({requestChats.length})
+            </Text>
+            <Text style={styles.requestsSub}>
+              Review incoming Open Chat notes before matching.
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={Colors.textSecondary} />
+        </Pressable>
+      ) : null}
 
       <FlatList
-        data={activeThreads}
+        data={visibleChats}
         keyExtractor={(item) => item.id}
+        renderItem={renderConversation}
         refreshing={isSyncing}
         onRefresh={refreshAll}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
-        renderItem={({ item }) => (
-          <Pressable onPress={() => openChat(item)} style={styles.rowCard}>
-            <View style={styles.avatarWrap}>
-              <Image
-                source={{ uri: item.participant.photos[0] }}
-                style={styles.avatar}
-              />
-              {item.participant.isOnline && <View style={styles.onlineDot} />}
-            </View>
-
-            <View style={styles.rowBody}>
-              <View style={styles.rowHeader}>
-                <Text style={styles.name} numberOfLines={1}>
-                  {item.participant.firstName} {item.participant.lastName ?? ''}
-                </Text>
-                <Text style={styles.time}>{item.lastMessageTimeLabel}</Text>
-              </View>
-
-              <View style={styles.previewRow}>
-                <Text
-                  style={[
-                    styles.preview,
-                    item.unreadCount > 0 && styles.previewUnread,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {item.lastMessage}
-                </Text>
-                {item.unreadCount > 0 && <View style={styles.unreadDot} />}
-              </View>
-            </View>
-          </Pressable>
-        )}
         ListEmptyComponent={
           <View style={styles.emptyCard}>
             <Ionicons name="chatbubbles-outline" size={40} color={Colors.primary} />
-            <Text style={styles.emptyTitle}>No conversations yet</Text>
-            <Text style={styles.emptyBody}>
-              Match with someone in Discover or join a Hangout in Explore to start chatting.
+            <Text style={styles.emptyTitle}>
+              {filterMode === 'unread' ? 'No unread messages' : 'No conversations yet'}
             </Text>
-            <PrimaryButton
-              title="Discover People"
-              onPress={() => router.push('/(tabs)/discover')}
-              compact
-            />
+            <Text style={styles.emptyBody}>
+              {filterMode === 'unread'
+                ? 'You have read all incoming messages.'
+                : 'Match with someone nearby or join a hangout to start messaging.'}
+            </Text>
+            {filterMode === 'unread' ? (
+              <SecondaryButton
+                title="Show All Messages"
+                onPress={() => setFilterMode('all')}
+                compact
+              />
+            ) : null}
           </View>
         }
       />
@@ -125,7 +177,7 @@ export default function MessagesScreen() {
 }
 
 const styles = StyleSheet.create({
-  topBar: {
+  header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -134,6 +186,26 @@ const styles = StyleSheet.create({
   title: {
     ...Typography.h1,
     color: Colors.textPrimary,
+  },
+  filterBar: {
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    marginBottom: Spacing.xs,
+  },
+  ttlNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: Colors.surfaceTinted,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    borderRadius: Radii.md,
+    marginBottom: Spacing.sm,
+  },
+  ttlNoticeText: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+    flex: 1,
   },
   requestsCard: {
     flexDirection: 'row',
@@ -184,6 +256,11 @@ const styles = StyleSheet.create({
     width: 52,
     height: 52,
     borderRadius: 26,
+  },
+  avatarEmpty: {
+    backgroundColor: Colors.surfaceTinted,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   onlineDot: {
     position: 'absolute',
@@ -256,4 +333,3 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 });
-

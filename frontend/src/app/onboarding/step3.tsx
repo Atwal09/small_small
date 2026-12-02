@@ -5,6 +5,7 @@ import {
   AppState,
   BackHandler,
   Easing,
+  Modal,
   NativeModules,
   Platform,
   StyleSheet,
@@ -45,12 +46,14 @@ import {
   ChallengeExecutionResult,
   FaceFramingStatus,
   VerificationDecisionState,
+  VerificationEvidenceFrameCapture,
   VerificationSessionInfo,
 } from '../../verification/types';
 
 const { AffordatingBiometric } = NativeModules as {
   AffordatingBiometric?: {
     ensureModelDownloaded: (url: string, filename: string) => Promise<string>;
+    readFileAsBase64AndDelete?: (filePath: string) => Promise<string | null>;
     releaseResources: () => void;
   };
 };
@@ -69,6 +72,16 @@ function dispatchBiometricTelemetry(t: BiometricFrameTelemetry) {
 }
 const reportBiometricToJs = Worklets.createRunOnJS(dispatchBiometricTelemetry);
 
+function pickThreeRandomStages(totalChallenges: number): number[] {
+  const pool = Array.from({ length: Math.max(1, totalChallenges) }, (_, i) => i);
+  if (pool.length <= 3) return pool;
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, 3).sort((a, b) => a - b);
+}
+
 export default function OnboardingStep3() {
   const {
     currentUser,
@@ -76,11 +89,12 @@ export default function OnboardingStep3() {
     createVerificationSession,
     retryVerificationSession,
     submitVerificationEvidence,
-    getVerificationStatus,
+    setOnboardingStage,
   } = useApp();
 
   const { hasPermission, requestPermission } = useCameraPermission();
   const frontDevice = useCameraDevice('front');
+  const cameraRef = useRef<Camera>(null);
 
   const [consentAcceptedAt, setConsentAcceptedAt] = useState<number | null>(null);
   const [decisionState, setDecisionState] =
@@ -95,7 +109,7 @@ export default function OnboardingStep3() {
   const [modelReady, setModelReady] = useState(false);
   const [nativeMissing, setNativeMissing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [reviewReason, setReviewReason] = useState<string | null>(null);
+  const [submittedPopupVisible, setSubmittedPopupVisible] = useState(false);
   const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
 
   const mountedRef = useRef(true);
@@ -107,8 +121,16 @@ export default function OnboardingStep3() {
   const totalFramesRef = useRef(0);
   const validTrackingFramesRef = useRef(0);
   const submittingRef = useRef(false);
+  const detectedEngineRef = useRef<'mediapipe' | 'mlkit'>('mlkit');
+
+  // 3 randomized evidence frame capture state
+  const targetCaptureStagesRef = useRef<number[]>([0, 1, 2]);
+  const capturedStagesRef = useRef<Set<number>>(new Set());
+  const evidenceFramesRef = useRef<VerificationEvidenceFrameCapture[]>([]);
+  const capturingFrameRef = useRef(false);
 
   const [arrowAnim] = useState(() => new Animated.Value(0));
+  const [pulseAnim] = useState(() => new Animated.Value(0.95));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -130,6 +152,28 @@ export default function OnboardingStep3() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!submittedPopupVisible) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1.08,
+          duration: 650,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 0.96,
+          duration: 650,
+          easing: Easing.in(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [submittedPopupVisible, pulseAnim]);
+
   const currentChallenge = useMemo(() => {
     if (!sessionInfo || !sessionInfo.challenges[challengeIndex]) return null;
     return sessionInfo.challenges[challengeIndex];
@@ -150,13 +194,13 @@ export default function OnboardingStep3() {
         Animated.sequence([
           Animated.timing(arrowAnim, {
             toValue: target,
-            duration: 600,
+            duration: 550,
             easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }),
           Animated.timing(arrowAnim, {
             toValue: 0,
-            duration: 350,
+            duration: 320,
             useNativeDriver: true,
           }),
         ]),
@@ -166,10 +210,45 @@ export default function OnboardingStep3() {
     }
   }, [currentChallenge, decisionState, arrowAnim]);
 
+  const captureEvidenceSnapshot = useCallback(
+    async (stageIdx: number, stageLabel: string, quality: number) => {
+      if (
+        capturingFrameRef.current ||
+        capturedStagesRef.current.has(stageIdx) ||
+        evidenceFramesRef.current.length >= 3 ||
+        !cameraRef.current ||
+        !AffordatingBiometric?.readFileAsBase64AndDelete
+      ) {
+        return;
+      }
+      capturingFrameRef.current = true;
+      capturedStagesRef.current.add(stageIdx);
+      try {
+        const snap = await cameraRef.current.takeSnapshot({ quality: 65 });
+        const b64 = await AffordatingBiometric.readFileAsBase64AndDelete(snap.path);
+        if (b64 && b64.length > 500) {
+          evidenceFramesRef.current.push({
+            challengeStage: stageLabel,
+            capturedAt: Date.now(),
+            base64: b64,
+            qualityScore: Math.round(quality * 1000) / 1000,
+          });
+        } else {
+          capturedStagesRef.current.delete(stageIdx);
+        }
+      } catch {
+        capturedStagesRef.current.delete(stageIdx);
+      } finally {
+        capturingFrameRef.current = false;
+      }
+    },
+    [],
+  );
+
   const initializeBiometricRun = useCallback(
     async (retryTargetId?: string) => {
       setBusy(true);
-      setReviewReason(null);
+      setSubmittedPopupVisible(false);
       setDecisionState('INITIALIZING');
       stableFramesRef.current = 0;
       passiveFramesRef.current = [];
@@ -178,6 +257,9 @@ export default function OnboardingStep3() {
       totalFramesRef.current = 0;
       validTrackingFramesRef.current = 0;
       submittingRef.current = false;
+      capturedStagesRef.current = new Set();
+      evidenceFramesRef.current = [];
+      capturingFrameRef.current = false;
       setChallengeIndex(0);
 
       try {
@@ -199,7 +281,7 @@ export default function OnboardingStep3() {
           return;
         }
 
-        setStatusMessage('Starting camera & face verification...');
+        setStatusMessage('Center your face inside the oval...');
         const cfg = await getVerificationConfig();
 
         if (AffordatingBiometric) {
@@ -208,7 +290,7 @@ export default function OnboardingStep3() {
             'face_landmarker.task',
           );
         }
-        // Load optional PAD TFLite weights in background so camera starts immediately
+        // Attempt optional calibrated PAD weights load without blocking UI
         void loadPadTfliteModel(cfg.padModelUrl);
 
         if (!mountedRef.current) return;
@@ -219,10 +301,14 @@ export default function OnboardingStep3() {
           : await createVerificationSession();
 
         if (!mountedRef.current) return;
+        targetCaptureStagesRef.current = pickThreeRandomStages(
+          nextSession.challenges.length,
+        );
         setSessionInfo(nextSession);
         trackerRef.current = nextSession.challenges[0]
           ? createChallengeTracker(nextSession.challenges[0])
           : null;
+        setFramingStatus('NO_FACE');
         setDecisionState('FACE_DETECTION');
         setStatusMessage('Center your face inside the oval to begin.');
       } catch (err) {
@@ -256,22 +342,23 @@ export default function OnboardingStep3() {
     if (submittingRef.current || !sessionInfo || !consentAcceptedAt) return;
     submittingRef.current = true;
     setDecisionState('PASSIVE_LIVENESS');
-    setStatusMessage('Running on-device Presentation Attack Detection...');
+    setStatusMessage('Finalizing live verification...');
 
     try {
       const padResult = evaluatePassivePad(passiveFramesRef.current);
       setDecisionState('RESULT_PENDING');
-      setStatusMessage('Validating evidence & nonce with server...');
+      setStatusMessage('Sending verification check securely...');
 
       const total = Math.max(1, totalFramesRef.current);
       const trackingConsistency = Math.min(1, validTrackingFramesRef.current / total);
       const faceDetectionConfidence = trackingConsistency;
       const temporalConsistency =
-        passiveFramesRef.current.length >= 12 ? 0.92 : passiveFramesRef.current.length / 13;
+        passiveFramesRef.current.length >= 10 ? 0.92 : passiveFramesRef.current.length / 11;
 
       const res = await submitVerificationEvidence({
         verificationId: sessionInfo.verificationId,
         nonce: sessionInfo.nonce,
+        engine: detectedEngineRef.current,
         consentAcceptedAt,
         declaredAgeConfirmed18Plus: Number(currentUser.age || 0) >= 18,
         faceDetectionConfidence,
@@ -279,6 +366,7 @@ export default function OnboardingStep3() {
         temporalConsistency,
         challengeResults: completedChallengesRef.current,
         padResult,
+        evidenceFrames: evidenceFramesRef.current.slice(0, 3),
         interruptionEvents: interruptionsRef.current,
         suspiciousIndicators: padResult.suspiciousIndicators,
       });
@@ -286,15 +374,19 @@ export default function OnboardingStep3() {
       if (!mountedRef.current) return;
       AffordatingBiometric?.releaseResources();
       releasePadTfliteModel();
+      evidenceFramesRef.current = [];
       setDecisionState(res.status);
-      setReviewReason(res.failedReason);
-      setStatusMessage(
-        res.status === 'VERIFIED'
-          ? 'Verification complete!'
-          : res.failedReason || `Status: ${res.status}`,
-      );
+
+      if (res.status === 'MANUAL_REVIEW') {
+        setSubmittedPopupVisible(true);
+      } else if (res.status === 'VERIFIED') {
+        setStatusMessage('Verification complete!');
+      } else {
+        setStatusMessage(res.failedReason || `Status: ${res.status}`);
+      }
     } catch (err) {
       if (!mountedRef.current) return;
+      submittingRef.current = false;
       setDecisionState('RETRY_REQUIRED');
       setStatusMessage(
         err instanceof Error ? err.message : 'Verification submission failed.',
@@ -305,6 +397,9 @@ export default function OnboardingStep3() {
   const onBiometricFrame = useCallback(
     (telemetry: BiometricFrameTelemetry) => {
       if (!mountedRef.current || submittingRef.current) return;
+      if (telemetry.engine === 'mediapipe' || telemetry.engine === 'mlkit') {
+        detectedEngineRef.current = telemetry.engine;
+      }
       if (
         decisionState !== 'FACE_DETECTION' &&
         decisionState !== 'ACTIVE_CHALLENGE'
@@ -350,6 +445,22 @@ export default function OnboardingStep3() {
         if (activeChallenge) {
           setStatusMessage(activeChallenge.label);
         }
+
+        // Capture a randomized encrypted evidence snapshot during selected stages while face is clean
+        if (
+          activeChallenge &&
+          targetCaptureStagesRef.current.includes(challengeIndex) &&
+          !capturedStagesRef.current.has(challengeIndex) &&
+          evidenceFramesRef.current.length < 3
+        ) {
+          const quality = Math.min(1, validTrackingFramesRef.current / Math.max(1, totalFramesRef.current));
+          void captureEvidenceSnapshot(
+            challengeIndex,
+            activeChallenge.type,
+            quality,
+          );
+        }
+
         const nextTracker = stepChallengeTracker(trackerRef.current, telemetry);
         trackerRef.current = nextTracker;
 
@@ -368,7 +479,13 @@ export default function OnboardingStep3() {
         }
       }
     },
-    [decisionState, sessionInfo, challengeIndex, submitFinalEvidence],
+    [
+      decisionState,
+      sessionInfo,
+      challengeIndex,
+      submitFinalEvidence,
+      captureEvidenceSnapshot,
+    ],
   );
 
   useEffect(() => {
@@ -396,23 +513,14 @@ export default function OnboardingStep3() {
     [],
   );
 
-  const handlePollReviewStatus = async () => {
-    if (!sessionInfo) return;
-    setBusy(true);
+  const handleContinueAfterPopup = async () => {
+    setSubmittedPopupVisible(false);
     try {
-      const res = await getVerificationStatus(sessionInfo.verificationId);
-      setDecisionState(res.status);
-      setReviewReason(res.failedReason);
-      if (res.status === 'VERIFIED' || res.isVerified) {
-        router.replace('/(tabs)/discover');
-      }
-    } catch (err) {
-      setStatusMessage(
-        err instanceof Error ? err.message : 'Unable to check status.',
-      );
-    } finally {
-      setBusy(false);
+      await setOnboardingStage('complete');
+    } catch {
+      // Backend already transitioned stage on MANUAL_REVIEW submit
     }
+    router.replace('/(tabs)/discover');
   };
 
   if (decisionState === 'VERIFIED') {
@@ -425,8 +533,7 @@ export default function OnboardingStep3() {
             Identity verified, {currentUser.firstName || 'you'}
           </Text>
           <Text style={styles.resultSub}>
-            On-device active liveness, presentation attack checks, and server nonce
-            validation succeeded. Your declared profile details remain authoritative.
+            On-device active liveness, presentation attack checks, and server nonce validation succeeded.
           </Text>
           <PrimaryButton
             title="Continue to Discover"
@@ -444,8 +551,7 @@ export default function OnboardingStep3() {
 
       <Text style={styles.title}>Identity & Liveness Check</Text>
       <Text style={styles.subtitle}>
-        Mandatory on-device verification to protect the community against fake or
-        replayed profiles.
+        Mandatory on-device verification to protect the community against fake or replayed profiles.
       </Text>
 
       {!consentAcceptedAt ? (
@@ -455,23 +561,16 @@ export default function OnboardingStep3() {
             <Text style={styles.consentHeading}>Privacy & Camera Consent</Text>
           </View>
           <Text style={styles.consentItem}>
-            • All facial landmarks (478 points & 52 blendshapes) and anti-spoofing checks
-            run locally on your device.
+            • Bundled MediaPipe 478-point facial tracking runs locally on your device for instant response.
           </Text>
           <Text style={styles.consentItem}>
-            • Continuous camera video is never uploaded, and raw facial templates are not
-            stored.
+            • Three encrypted temporary snapshots are captured at random stages only for safety verification and permanently deleted on approval.
           </Text>
           <Text style={styles.consentItem}>
-            • Only verification status, challenge results, confidence score, and risk flags
-            are sent to our server and authorized reviewers if manual review is needed.
-          </Text>
-          <Text style={styles.consentItem}>
-            • We never infer gender or verify age from facial appearance — eligibility
-            follows your declared date of birth (18+).
+            • We never infer gender or age from facial appearance — eligibility follows your declared date of birth (18+).
           </Text>
           <Text style={styles.padNote}>
-            PAD Engine: {PAD_MODEL_CARD.name} ({PAD_MODEL_CARD.license}).
+            PAD Engine: {PAD_MODEL_CARD.name}.
           </Text>
           <PrimaryButton
             title="I Agree & Enable Camera"
@@ -493,6 +592,7 @@ export default function OnboardingStep3() {
                 <View style={styles.ovalWrapper}>
                   <View style={styles.ovalMask}>
                     <Camera
+                      ref={cameraRef}
                       style={styles.cameraFeed}
                       device={frontDevice}
                       androidPreviewViewType="texture-view"
@@ -528,10 +628,10 @@ export default function OnboardingStep3() {
                     {decisionState === 'FACE_DETECTION'
                       ? 'STEP 1 · POSITION YOUR FACE'
                       : decisionState === 'ACTIVE_CHALLENGE'
-                        ? `STEP 2 · CHALLENGE ${challengeIndex + 1} OF ${sessionInfo?.challenges.length ?? 2}`
+                        ? `STEP 2 · CHALLENGE ${challengeIndex + 1} OF ${sessionInfo?.challenges.length ?? 4}`
                         : decisionState === 'PASSIVE_LIVENESS' || decisionState === 'RESULT_PENDING'
-                          ? 'VERIFYING...'
-                          : decisionState.replace(/_/g, ' ')}
+                          ? 'CHECKING VERIFICATION...'
+                          : 'LIVE CHECK'}
                   </Text>
                 </View>
 
@@ -554,7 +654,7 @@ export default function OnboardingStep3() {
                 <Text style={styles.promptText}>{statusMessage}</Text>
                 {decisionState === 'FACE_DETECTION' ? (
                   <Text style={styles.helperHint}>
-                    Look straight at the front camera in good lighting. Challenges start automatically.
+                    Move slightly closer in good lighting. Challenges start automatically once aligned.
                   </Text>
                 ) : null}
 
@@ -565,36 +665,12 @@ export default function OnboardingStep3() {
             ) : (
               <View style={styles.centerBox}>
                 <ActivityIndicator color={Colors.surface} />
-                <Text style={styles.overlaySub}>Preparing camera...</Text>
+                <Text style={styles.overlaySub}>Starting front camera...</Text>
               </View>
             )}
           </View>
 
-          {decisionState === 'MANUAL_REVIEW' ? (
-            <View style={styles.reviewBox}>
-              <Text style={styles.reviewTitle}>Pending Verification Review</Text>
-              <Text style={styles.reviewSub}>
-                {reviewReason ||
-                  'Your verification evidence has been submitted for safety review.'}
-              </Text>
-              <View style={styles.reviewActions}>
-                <SecondaryButton
-                  title="Check Status"
-                  onPress={handlePollReviewStatus}
-                  disabled={busy}
-                  compact
-                  style={{ flex: 1 }}
-                />
-                <PrimaryButton
-                  title="Retry Check"
-                  onPress={() => void initializeBiometricRun(sessionInfo?.verificationId)}
-                  loading={busy}
-                  compact
-                  style={{ flex: 1 }}
-                />
-              </View>
-            </View>
-          ) : decisionState === 'RETRY_REQUIRED' || decisionState === 'FAILED' ? (
+          {decisionState === 'RETRY_REQUIRED' || decisionState === 'FAILED' ? (
             <PrimaryButton
               title="Retry Verification"
               onPress={() => void initializeBiometricRun(sessionInfo?.verificationId)}
@@ -604,6 +680,33 @@ export default function OnboardingStep3() {
           ) : null}
         </>
       )}
+
+      {/* Sleek Live Checking Popup after submitting verification */}
+      <Modal
+        visible={submittedPopupVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => void handleContinueAfterPopup()}
+      >
+        <View style={styles.popupBackdrop}>
+          <View style={styles.popupCard}>
+            <Animated.View
+              style={[styles.popupIconWrap, { transform: [{ scale: pulseAnim }] }]}
+            >
+              <Ionicons name="shield-checkmark" size={38} color={Colors.primary} />
+            </Animated.View>
+            <Text style={styles.popupTitle}>Verification Submitted</Text>
+            <Text style={styles.popupBody}>
+              Your id is sent for verification check. Do not worry until then you can use the app
+            </Text>
+            <PrimaryButton
+              title="Continue"
+              onPress={() => void handleContinueAfterPopup()}
+              style={{ width: '100%', marginTop: Spacing.sm }}
+            />
+          </View>
+        </View>
+      </Modal>
     </ScreenContainer>
   );
 }
@@ -664,27 +767,27 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   ovalMask: {
-    width: 220,
-    height: 270,
-    borderRadius: 135,
+    width: 218,
+    height: 268,
+    borderRadius: 134,
     overflow: 'hidden',
-    backgroundColor: '#1E1615',
+    backgroundColor: Colors.surfaceDark,
   },
   ovalRing: {
     position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    borderRadius: 137,
-    borderWidth: 4,
+    top: -1,
+    left: -1,
+    right: -1,
+    bottom: -1,
+    borderRadius: 140,
+    borderWidth: 5,
   },
   cameraFeed: {
     position: 'absolute',
-    top: -3,
-    left: -3,
-    right: -3,
-    bottom: -3,
+    top: -8,
+    left: -8,
+    right: -8,
+    bottom: -8,
   },
   stateBadge: {
     backgroundColor: 'rgba(255,255,255,0.16)',
@@ -695,10 +798,6 @@ const styles = StyleSheet.create({
   stateBadgeText: {
     ...Typography.captionBold,
     color: Colors.surface,
-  },
-  stepProgress: {
-    ...Typography.captionBold,
-    color: Colors.accent,
   },
   promptText: {
     ...Typography.h3,
@@ -725,27 +824,6 @@ const styles = StyleSheet.create({
     color: Colors.border,
     textAlign: 'center',
   },
-  reviewBox: {
-    marginTop: Spacing.md,
-    backgroundColor: Colors.warningSurface,
-    padding: Spacing.md,
-    borderRadius: Radii.lg,
-    gap: Spacing.xs,
-    marginBottom: Spacing.xl,
-  },
-  reviewTitle: {
-    ...Typography.h3,
-    color: Colors.textPrimary,
-  },
-  reviewSub: {
-    ...Typography.body,
-    color: Colors.textSecondary,
-  },
-  reviewActions: {
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    marginTop: Spacing.xs,
-  },
   resultCard: {
     backgroundColor: Colors.surface,
     borderRadius: Radii.xl,
@@ -762,6 +840,41 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   resultSub: {
+    ...Typography.body,
+    color: Colors.textSecondary,
+    textAlign: 'center',
+  },
+  popupBackdrop: {
+    flex: 1,
+    backgroundColor: Colors.overlay,
+    justifyContent: 'center',
+    padding: Spacing.lg,
+  },
+  popupCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: Radii.xl,
+    padding: Spacing.xl,
+    alignItems: 'center',
+    gap: Spacing.sm,
+    ...Shadows.elevated,
+  },
+  popupIconWrap: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: Colors.surfaceTinted,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: Spacing.xs,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  popupTitle: {
+    ...Typography.h2,
+    color: Colors.textPrimary,
+    textAlign: 'center',
+  },
+  popupBody: {
     ...Typography.body,
     color: Colors.textSecondary,
     textAlign: 'center',

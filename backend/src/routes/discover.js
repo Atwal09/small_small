@@ -88,12 +88,28 @@ router.get(
       req.query.genderPreference || req.user.safetySettings?.genderPreference || 'Everyone',
     );
     const verifiedOnly = req.query.verifiedOnly === 'true';
+    const rawIdentities = req.query.identities
+      ? String(req.query.identities).split(',').map((s) => s.trim()).filter(Boolean)
+      : Array.isArray(req.user.safetySettings?.showMeIdentities)
+        ? req.user.safetySettings.showMeIdentities
+        : [];
+    const identityKey = rawIdentities.slice().sort().join('|');
 
-    const cacheKey = `discover:${meId}:${maxDistanceKm}:${ageMin}:${ageMax}:${intent}:${genderPref}:${verifiedOnly}`;
+    const freeRewindsRemaining =
+      (req.user.subscriptionTier || 'free') !== 'free'
+        ? 999
+        : Math.max(0, 3 - Number(req.user.rewindCount || 0));
+
+    const cacheKey = `discover:${meId}:${maxDistanceKm}:${ageMin}:${ageMax}:${intent}:${genderPref}:${verifiedOnly}:${identityKey}`;
     const cached = await cacheGetJson(cacheKey);
     const canRewind = await store.hasAnyPass(meId);
     if (cached) {
-      return res.json({ profiles: cached, canRewind });
+      return res.json({
+        profiles: cached,
+        canRewind,
+        freeRewindsRemaining,
+        rewindLimit: 3,
+      });
     }
 
     const [nearbyUsers, likedArr, passedArr, myMatches] = await Promise.all([
@@ -130,13 +146,29 @@ router.get(
       if (verifiedOnly && !u.isVerified) continue;
       if (intent !== 'All' && !(u.openTo || []).includes(intent)) continue;
 
-      if (genderPref !== 'Everyone') {
+      if (rawIdentities.length > 0 && !rawIdentities.includes('Everyone')) {
+        const uG = (u.gender || '').toLowerCase().trim();
+        const uSub = (u.subGender || u.safetySettings?.genderIdentityLabel || '').toLowerCase().trim();
+        const matchesIdentity = rawIdentities.some((pref) => {
+          const p = pref.toLowerCase().trim();
+          if (p === 'women' || p === 'woman' || p === 'female') return uG === 'woman' || uG === 'female';
+          if (p === 'men' || p === 'man' || p === 'male') return uG === 'man' || uG === 'male';
+          if (p === 'non-binary') return uG === 'non-binary' || (uG !== 'woman' && uG !== 'female' && uG !== 'man' && uG !== 'male');
+          return uG === p || uSub === p;
+        });
+        if (!matchesIdentity) continue;
+      } else if (genderPref !== 'Everyone') {
         const g = (u.gender || '').toLowerCase().trim();
+        const sub = (u.subGender || u.safetySettings?.genderIdentityLabel || '').toLowerCase().trim();
         const isFemale = g === 'woman' || g === 'female';
         const isMale = g === 'man' || g === 'male';
         if (genderPref === 'Women' && !isFemale) continue;
         if (genderPref === 'Men' && !isMale) continue;
         if (genderPref === 'Non-binary' && (isFemale || isMale)) continue;
+        if (!['Women', 'Men', 'Non-binary'].includes(genderPref)) {
+          const gp = genderPref.toLowerCase().trim();
+          if (g !== gp && sub !== gp) continue;
+        }
       }
 
       const pub = toPublicUser(u, meId, req);
@@ -159,7 +191,12 @@ router.get(
     const profiles = scored.map((s) => s.pub);
 
     await cacheSetJson(cacheKey, profiles, 15);
-    res.json({ profiles, canRewind });
+    res.json({
+      profiles,
+      canRewind,
+      freeRewindsRemaining,
+      rewindLimit: 3,
+    });
   }),
 );
 
@@ -175,6 +212,8 @@ router.post(
     if (
       !target ||
       target.id === meId ||
+      target.safetySettings?.accountStatus === 'suspended' ||
+      target.safetySettings?.accountStatus === 'deactivated' ||
       (await store.isBlockedBetween(meId, targetUserId))
     ) {
       return res.status(404).json({ error: 'Profile not found.' });
@@ -228,12 +267,27 @@ router.post(
   asyncHandler(async (req, res) => {
     const store = getStore();
     const meId = req.user.id;
-    const popped = await store.popLastPass(meId);
-    if (!popped) {
-      return res.status(400).json({ error: 'No recent pass to rewind.' });
+    const isPaid = (req.user.subscriptionTier || 'free') !== 'free';
+    const currentUsed = Number(req.user.rewindCount || 0);
+
+    if (!isPaid && currentUsed >= 3) {
+      return res.status(403).json({
+        error: 'You have used all 3 free rewinds. Upgrade to Affordating+ for unlimited rewinds.',
+        code: 'FREE_REWIND_LIMIT_REACHED',
+        freeRewindsRemaining: 0,
+        rewindLimit: 3,
+      });
     }
 
+    const popped = await store.popLastPass(meId);
+    if (!popped) {
+      return res.status(400).json({ error: 'No recent skipped profile to rewind.' });
+    }
+
+    const nextUsed = currentUsed + 1;
+    await store.updateUser(meId, { rewindCount: nextUsed });
     await cacheDelPrefix(`discover:${meId}:`);
+
     const [user, canRewind] = await Promise.all([
       store.getUserById(popped.toUserId),
       store.hasAnyPass(meId),
@@ -243,6 +297,8 @@ router.post(
       ok: true,
       restoredProfile: user ? toPublicUser(user, meId, req) : null,
       canRewind,
+      freeRewindsRemaining: isPaid ? 999 : Math.max(0, 3 - nextUsed),
+      rewindLimit: 3,
     });
   }),
 );

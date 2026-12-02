@@ -80,9 +80,9 @@
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
             "gifEnabled": false,
-            "webpEnabled": false,
+            "webpEnabled": true,
             "useLegacyPackaging": true,
-            "usesCleartextTraffic": true
+            "usesCleartextTraffic": false
           }
         }
       ]

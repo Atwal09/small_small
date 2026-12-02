@@ -3,18 +3,42 @@ const express = require('express');
 const { getStore } = require('../db');
 const { requireAuth, signToken } = require('../auth');
 const { toPublicUser } = require('../serializers');
-const { checkRateLimit } = require('../services/redis');
+const { checkRateLimit, cacheDelPrefix } = require('../services/redis');
 const { getMailProvider, isEmailDeliveryConfigured, sendOtpEmail } = require('../services/mailer');
+const { disconnectUserSockets, emitToAdmins } = require('../realtime');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isAllowedRedirectUri(rawUri) {
+  const s = String(rawUri || '').trim();
+  if (!s) return false;
+  if (s === 'affordating://auth-callback' || s.startsWith('affordating://auth-callback?')) {
+    return true;
+  }
+  if (process.env.NODE_ENV !== 'production' && /^exp:\/\/(127\.0\.0\.1|localhost|10\.|192\.168\.|172\.)/.test(s)) {
+    return true;
+  }
+  return false;
+}
+
 function computeRequiredOnboardingStage(user) {
   if (
     !user.firstName ||
+    !user.username ||
     !user.dateOfBirth ||
+    !user.gender ||
     !Array.isArray(user.photos) ||
     user.photos.length < 2
   ) {
@@ -23,19 +47,22 @@ function computeRequiredOnboardingStage(user) {
   if (user.onboardingStage === 2) {
     return 2;
   }
-  if (!user.isVerified || user.onboardingStage === 3 || user.onboardingStage === 1) {
-    return 3;
+  if (user.onboardingStage === 'complete') {
+    return 'complete';
   }
-  return 'complete';
+  if (user.isVerified) {
+    return 'complete';
+  }
+  return 3;
 }
 
 function normalizeContact(provider, contact) {
   const trimmed = String(contact || '').trim();
-  return provider === 'email' ? trimmed.toLowerCase() : trimmed.replace(/\s+/g, ' ');
+  return provider === 'email' ? trimmed.toLowerCase() : trimmed.replace(/[^\d+]/g, '');
 }
 
 function allowDevOtp() {
-  return process.env.ALLOW_DEV_OTP !== 'false';
+  return process.env.NODE_ENV !== 'production' && process.env.ALLOW_DEV_OTP === 'true';
 }
 
 function isGoogleOAuthConfigured() {
@@ -78,7 +105,7 @@ async function upsertGoogleUser(store, { email, firstName, lastName, photoUrl, i
       age: 24,
       dateOfBirth: '',
       city: 'Chandigarh',
-      gender: 'Woman',
+      gender: '',
       bio: '',
       openTo: [],
       interests: [],
@@ -222,6 +249,13 @@ router.post(
         .json({ error: 'Please enter the full 6-digit verification code.' });
     }
 
+    const verifyRate = await checkRateLimit(`otp_verify:${req.ip}:${provider}:${normalized}`, 10, 900);
+    if (!verifyRate.allowed) {
+      return res.status(429).json({
+        error: 'Too many failed verification attempts. Please wait 15 minutes.',
+      });
+    }
+
     const store = getStore();
     const key = `${provider}:${normalized}`;
     const otpEntry = await store.getOtp(key);
@@ -237,15 +271,32 @@ router.post(
         .status(400)
         .json({ error: 'Verification code expired. Please request a new one.' });
     }
-    if (otpEntry.code !== cleanCode) {
+
+    const bufExpected = Buffer.from(String(otpEntry.code || ''));
+    const bufActual = Buffer.from(cleanCode);
+    const codeMatches =
+      bufExpected.length === bufActual.length && crypto.timingSafeEqual(bufExpected, bufActual);
+    if (!codeMatches) {
+      const failures =
+        typeof store.incrementOtpFailure === 'function'
+          ? await store.incrementOtpFailure(key)
+          : 1;
+      if (failures >= 5) {
+        await store.deleteOtp(key);
+        return res.status(400).json({
+          error: 'Too many incorrect attempts. Code invalidated — please request a new code.',
+        });
+      }
       return res.status(400).json({ error: 'Incorrect 6-digit verification code.' });
     }
 
     await store.deleteOtp(key);
 
     let user = await store.findUserByContact(provider, normalized);
+    let isNewUser = false;
 
     if (!user) {
+      isNewUser = true;
       const newId = `u_${crypto.randomUUID().slice(0, 8)}`;
       user = await store.createUser({
         id: newId,
@@ -257,7 +308,7 @@ router.post(
         age: 24,
         dateOfBirth: '',
         city: 'Chandigarh',
-        gender: 'Woman',
+        gender: '',
         bio: '',
         openTo: [],
         interests: [],
@@ -302,7 +353,10 @@ router.post(
       user = await store.updateUser(user.id, { onboardingStage: requiredStage });
     }
 
-    const token = signToken({ userId: user.id, provider });
+    const token = signToken({ userId: user.id, provider, tv: Number(user.tokenVersion || 0) });
+    if (isNewUser) {
+      emitToAdmins('admin:users:updated', { userId: user.id, event: 'signup' });
+    }
     res.json({
       session: {
         token,
@@ -327,7 +381,10 @@ router.get(
       });
     }
 
-    const appRedirect = String(req.query.redirectUri || 'affordating://auth-callback');
+    const requestedRedirect = String(req.query.redirectUri || 'affordating://auth-callback').trim();
+    const appRedirect = isAllowedRedirectUri(requestedRedirect)
+      ? requestedRedirect
+      : 'affordating://auth-callback';
     const isSignIn = req.query.mode === 'signin';
     const state = crypto.randomBytes(20).toString('hex');
     const callbackUrl = `${resolvePublicBaseUrl(req)}/api/auth/google/callback`;
@@ -375,7 +432,9 @@ router.get(
     if (stateEntry?.contact) {
       try {
         const meta = JSON.parse(stateEntry.contact);
-        if (meta.appRedirect) appRedirect = meta.appRedirect;
+        if (meta.appRedirect && isAllowedRedirectUri(meta.appRedirect)) {
+          appRedirect = meta.appRedirect;
+        }
         isSignIn = Boolean(meta.isSignIn);
         if (meta.callbackUrl) callbackUrl = meta.callbackUrl;
       } catch {
@@ -389,8 +448,8 @@ router.get(
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send(`<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:40px;background:#fdf9f8;color:#1c1515">
         <h2>Google Sign-In Cancelled</h2>
-        <p>${msg}</p>
-        <a href="${deepLink}" style="display:inline-block;margin-top:16px;padding:12px 24px;background:#a91d2e;color:#fff;border-radius:999px;text-decoration:none;font-weight:700">Return to Affordating</a>
+        <p>${escapeHtml(msg)}</p>
+        <a href="${escapeHtml(deepLink)}" style="display:inline-block;margin-top:16px;padding:12px 24px;background:#a91d2e;color:#fff;border-radius:999px;text-decoration:none;font-weight:700">Return to Affordating</a>
         <script>window.location.href=${JSON.stringify(deepLink)};</script>
       </body></html>`);
     };
@@ -446,9 +505,9 @@ router.get(
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(`<!doctype html><html><body style="font-family:-apple-system,sans-serif;text-align:center;padding:48px 24px;background:#fdf9f8;color:#1c1515">
       <div style="display:inline-block;background:#ff5459;color:#fff;font-weight:800;padding:8px 16px;border-radius:999px;margin-bottom:16px">Affordating</div>
-      <h2 style="margin:8px 0">Signed in as ${profile.email}</h2>
+      <h2 style="margin:8px 0">Signed in as ${escapeHtml(profile.email)}</h2>
       <p style="color:#6e6262">Returning you to the Affordating app...</p>
-      <a href="${deepLink}" style="display:inline-block;margin-top:16px;padding:14px 28px;background:#a91d2e;color:#fff;border-radius:999px;text-decoration:none;font-weight:700">Open Affordating</a>
+      <a href="${escapeHtml(deepLink)}" style="display:inline-block;margin-top:16px;padding:14px 28px;background:#a91d2e;color:#fff;border-radius:999px;text-decoration:none;font-weight:700">Open Affordating</a>
       <script>setTimeout(function(){ window.location.href=${JSON.stringify(deepLink)}; }, 120);</script>
     </body></html>`);
   }),
@@ -473,7 +532,8 @@ router.post(
 
     const profile = JSON.parse(entry.contact);
     const user = await upsertGoogleUser(store, profile);
-    const token = signToken({ userId: user.id, provider: 'google' });
+    const token = signToken({ userId: user.id, provider: 'google', tv: Number(user.tokenVersion || 0) });
+    emitToAdmins('admin:users:updated', { userId: user.id, event: 'google_signin' });
 
     res.json({
       session: {
@@ -513,6 +573,12 @@ router.post(
       if (!infoRes.ok || !info.email) {
         return res.status(401).json({ error: 'Invalid Google ID token.' });
       }
+      if (info.email_verified !== 'true' && info.email_verified !== true) {
+        return res.status(401).json({ error: 'Google account email is not verified.' });
+      }
+      if (process.env.GOOGLE_CLIENT_ID && info.aud !== process.env.GOOGLE_CLIENT_ID) {
+        return res.status(401).json({ error: 'Google token audience mismatch.' });
+      }
       verifiedEmail = info.email;
       verifiedFirstName = info.given_name || info.name?.split(' ')[0] || 'Alex';
       verifiedLastName = info.family_name || '';
@@ -522,15 +588,15 @@ router.post(
         headers: { Authorization: `Bearer ${String(accessToken)}` },
       });
       const info = await infoRes.json();
-      if (!infoRes.ok || !info.email) {
-        return res.status(401).json({ error: 'Invalid Google access token.' });
+      if (!infoRes.ok || !info.email || info.email_verified === false) {
+        return res.status(401).json({ error: 'Invalid or unverified Google access token.' });
       }
       verifiedEmail = info.email;
       verifiedFirstName = info.given_name || info.name?.split(' ')[0] || 'Alex';
       verifiedLastName = info.family_name || '';
       verifiedPhoto = info.picture || '';
-    } else if (isGoogleOAuthConfigured() && process.env.ALLOW_DEV_GOOGLE !== 'true') {
-      return res.status(400).json({ error: 'Google token is required.' });
+    } else if (!(process.env.NODE_ENV !== 'production' && process.env.ALLOW_DEV_GOOGLE === 'true')) {
+      return res.status(400).json({ error: 'Google authentication token is required.' });
     }
 
     const store = getStore();
@@ -542,7 +608,7 @@ router.post(
       isSignIn,
     });
 
-    const token = signToken({ userId: user.id, provider: 'google' });
+    const token = signToken({ userId: user.id, provider: 'google', tv: Number(user.tokenVersion || 0) });
     res.json({
       session: {
         token,
@@ -581,7 +647,11 @@ router.post(
   '/logout',
   requireAuth,
   asyncHandler(async (req, res) => {
-    await getStore().updateUser(req.user.id, { isOnline: false });
+    await getStore().updateUser(req.user.id, {
+      isOnline: false,
+      tokenVersion: Number(req.user.tokenVersion || 0) + 1,
+    });
+    disconnectUserSockets(req.user.id);
     res.json({ ok: true });
   }),
 );
@@ -592,11 +662,15 @@ router.post(
   asyncHandler(async (req, res) => {
     await getStore().updateUser(req.user.id, {
       isOnline: false,
+      tokenVersion: Number(req.user.tokenVersion || 0) + 1,
       safetySettings: {
         ...req.user.safetySettings,
         accountStatus: 'deactivated',
       },
     });
+    await cacheDelPrefix('discover:');
+    disconnectUserSockets(req.user.id);
+    emitToAdmins('admin:users:updated', { userId: req.user.id, event: 'deactivated' });
     res.json({ ok: true });
   }),
 );
@@ -606,6 +680,9 @@ router.delete(
   requireAuth,
   asyncHandler(async (req, res) => {
     await getStore().deleteUserCascade(req.user.id);
+    await cacheDelPrefix('discover:');
+    disconnectUserSockets(req.user.id);
+    emitToAdmins('admin:users:updated', { userId: req.user.id, event: 'deleted' });
     res.json({ ok: true });
   }),
 );

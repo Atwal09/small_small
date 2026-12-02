@@ -1,8 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  FlatList,
   Image,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -14,98 +12,101 @@ import { ScreenContainer } from '../../components/ScreenContainer';
 import {
   IconCircleButton,
   PrimaryButton,
-  TintedButton,
+  SecondaryButton,
 } from '../../components/Buttons';
+import { NotificationBellButton } from '../../components/NotificationBellButton';
 import { useApp } from '../../store/AppContext';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 
-export default function MyProfileScreen() {
-  const { currentUser, notifications, refreshNotifications } = useApp();
-  const [notifOpen, setNotifOpen] = useState(false);
+export default function ProfileTabScreen() {
+  const { currentUser, freeRewindsRemaining, safetySettings } = useApp();
+  const [failedUris, setFailedUris] = useState<Record<string, boolean>>({});
 
-  const openNotifications = () => {
-    setNotifOpen(true);
-    void refreshNotifications();
-  };
-
-  const completionFields = [
-    currentUser.photos.length >= 2,
-    Boolean(currentUser.firstName),
-    Boolean(currentUser.bio),
-    currentUser.interests.length > 0,
-    Boolean(currentUser.profession),
-    Boolean(currentUser.education),
-    currentUser.isVerified,
-  ];
-  const completionPct = Math.round(
-    (completionFields.filter(Boolean).length / completionFields.length) * 100,
+  const validPhotos = useMemo(
+    () =>
+      (currentUser.photos || []).filter(
+        (u) => typeof u === 'string' && u.trim().length > 0 && !u.startsWith('file://'),
+      ),
+    [currentUser.photos],
   );
 
+  const completion = useMemo(() => {
+    let score = 0;
+    if (currentUser.firstName) score += 20;
+    if (validPhotos.length >= 2) score += 20;
+    if (currentUser.bio && currentUser.bio.length >= 10) score += 20;
+    if (currentUser.openTo.length > 0) score += 15;
+    if (currentUser.interests.length > 0) score += 10;
+    if (currentUser.height) score += 5;
+    if (currentUser.isVerified) score += 10;
+    return Math.min(100, score);
+  }, [currentUser, validPhotos.length]);
+
+  const avatarUri = validPhotos[0];
+
   return (
-    <ScreenContainer scroll edges={['top']} constrainFormWidth>
+    <ScreenContainer scroll edges={['top']}>
       <View style={styles.topBar}>
         <Text style={styles.title}>Profile</Text>
         <View style={styles.topBarActions}>
-          <View style={styles.notifBtnWrap}>
-            <IconCircleButton
-              icon={
-                <Ionicons
-                  name="notifications-outline"
-                  size={20}
-                  color={Colors.textPrimary}
-                />
-              }
-              onPress={openNotifications}
-              accessibilityLabel="Notifications"
-              size={40}
-            />
-            {notifications.length > 0 ? (
-              <View style={styles.notifBadge}>
-                <Text style={styles.notifBadgeText}>
-                  {notifications.length > 9 ? '9+' : notifications.length}
-                </Text>
-              </View>
-            ) : null}
-          </View>
+          <NotificationBellButton />
           <IconCircleButton
             icon={<Ionicons name="settings-outline" size={20} color={Colors.textPrimary} />}
             onPress={() => router.push('/settings')}
             accessibilityLabel="Settings"
-            size={40}
+            size={38}
           />
         </View>
       </View>
 
       <View style={styles.summaryCard}>
         <View style={styles.avatarWrap}>
-          {currentUser.photos[0] ? (
-            <Image source={{ uri: currentUser.photos[0] }} style={styles.avatar} />
+          {avatarUri && !failedUris[avatarUri] ? (
+            <Image
+              source={{ uri: avatarUri }}
+              style={styles.avatar}
+              onError={() =>
+                setFailedUris((prev) => ({ ...prev, [avatarUri]: true }))
+              }
+            />
           ) : (
             <View style={[styles.avatar, styles.avatarEmpty]}>
-              <Ionicons name="person" size={32} color={Colors.textSecondary} />
+              <Ionicons name="person" size={34} color={Colors.textSecondary} />
             </View>
           )}
-          {currentUser.isVerified && (
+          {currentUser.isVerified ? (
             <View style={styles.verifiedBadge}>
-              <Ionicons name="checkmark" size={13} color={Colors.textOnPrimary} />
+              <Ionicons name="checkmark" size={14} color={Colors.textOnPrimary} />
             </View>
-          )}
+          ) : null}
         </View>
 
         <Text style={styles.name}>
-          {currentUser.firstName}, {currentUser.age}
+          {currentUser.firstName || 'Your Profile'}
+          {currentUser.age ? `, ${currentUser.age}` : ''}
         </Text>
         <Text style={styles.subtitle}>
-          {currentUser.profession ? `${currentUser.profession} · ` : ''}
-          {currentUser.city}
+          @{currentUser.username || 'username'} · {currentUser.city || 'Location unset'}
         </Text>
 
+        {!currentUser.isVerified ? (
+          <Pressable
+            onPress={() => router.push('/onboarding/step3')}
+            style={styles.pendingPill}
+          >
+            <Ionicons name="shield-outline" size={14} color={Colors.primary} />
+            <Text style={styles.pendingPillText}>
+              Verification pending — tap to check or re-verify
+            </Text>
+          </Pressable>
+        ) : null}
+
         <View style={styles.completionHeader}>
-          <Text style={styles.completionLabel}>Profile completion</Text>
-          <Text style={styles.completionPct}>{completionPct}%</Text>
+          <Text style={styles.completionLabel}>Profile strength</Text>
+          <Text style={styles.completionPct}>{completion}%</Text>
         </View>
         <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${completionPct}%` }]} />
+          <View style={[styles.progressFill, { width: `${completion}%` }]} />
         </View>
 
         <View style={styles.ctaRow}>
@@ -115,13 +116,10 @@ export default function MyProfileScreen() {
             compact
             style={{ flex: 1 }}
           />
-          <TintedButton
-            title="Preview Profile"
+          <SecondaryButton
+            title="View Card"
             onPress={() =>
-              router.push({
-                pathname: '/profile/[id]',
-                params: { id: currentUser.id, preview: '1' },
-              })
+              router.push({ pathname: '/profile/[id]', params: { id: currentUser.id } })
             }
             compact
             style={{ flex: 1 }}
@@ -129,114 +127,97 @@ export default function MyProfileScreen() {
         </View>
       </View>
 
+      {/* Upgrade Plan Promo Banner */}
+      <Pressable onPress={() => router.push('/upgrade')} style={styles.upgradeBanner}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.upgradeTitle}>
+            {safetySettings.subscriptionTier === 'plus'
+              ? 'Affordating+ Member'
+              : 'Upgrade to Affordating+'}
+          </Text>
+          <Text style={styles.upgradeSub}>
+            {freeRewindsRemaining}/3 free rewinds remaining · Unlimited rewinds & Open Chat notes
+          </Text>
+        </View>
+        <Ionicons name="sparkles" size={20} color={Colors.accent} />
+      </Pressable>
+
       <View style={styles.card}>
         <Text style={styles.cardTitle}>About me</Text>
         <Text style={styles.cardBody}>
-          {currentUser.bio || 'Add a short bio to let people know your vibe.'}
+          {currentUser.bio || 'Add a short bio so people nearby know what you enjoy.'}
         </Text>
       </View>
 
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Interests</Text>
-        <View style={styles.chipsWrap}>
-          {currentUser.interests.map((item) => (
-            <View key={item} style={styles.chip}>
-              <Text style={styles.chipText}>{item}</Text>
-            </View>
-          ))}
-        </View>
-      </View>
-
-      <View style={[styles.card, { marginBottom: Spacing.xl }]}>
-        <Text style={styles.cardTitle}>Photos</Text>
-        <View style={styles.photosGrid}>
-          {currentUser.photos.map((uri, idx) => (
-            <Image
-              key={`${uri}_${idx}`}
-              source={{ uri }}
-              style={styles.gridPhoto}
-              resizeMode="cover"
-            />
-          ))}
-        </View>
-      </View>
-
-      {/* Notifications Modal */}
-      <Modal
-        visible={notifOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setNotifOpen(false)}
-      >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => setNotifOpen(false)}
-        >
-          <Pressable style={styles.modalSheet} onPress={() => {}}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Notifications</Text>
-              <Pressable onPress={() => setNotifOpen(false)}>
-                <Ionicons name="close" size={22} color={Colors.textPrimary} />
-              </Pressable>
-            </View>
-
-            {notifications.length === 0 ? (
-              <View style={styles.emptyNotif}>
-                <Ionicons
-                  name="notifications-off-outline"
-                  size={34}
-                  color={Colors.textMuted}
-                />
-                <Text style={styles.emptyNotifTitle}>All caught up</Text>
-                <Text style={styles.emptyNotifSub}>
-                  Likes, mutual matches, messages, and hangout updates will appear here.
-                </Text>
+      {currentUser.openTo.length > 0 ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Open to</Text>
+          <View style={styles.chipsWrap}>
+            {currentUser.openTo.map((item) => (
+              <View key={item} style={styles.chip}>
+                <Text style={styles.chipText}>{item}</Text>
               </View>
-            ) : (
-              <FlatList
-                data={notifications}
-                keyExtractor={(item) => item.id}
-                style={{ maxHeight: 420 }}
-                showsVerticalScrollIndicator={false}
-                ItemSeparatorComponent={() => <View style={styles.notifSep} />}
-                renderItem={({ item }) => (
-                  <Pressable
-                    onPress={() => {
-                      setNotifOpen(false);
-                      router.push(item.route as never);
-                    }}
-                    style={styles.notifRow}
-                  >
-                    {item.avatarUrl ? (
-                      <Image
-                        source={{ uri: item.avatarUrl }}
-                        style={styles.notifAvatar}
-                      />
-                    ) : (
-                      <View style={[styles.notifAvatar, styles.avatarEmpty]}>
-                        <Ionicons
-                          name="notifications"
-                          size={18}
-                          color={Colors.primary}
-                        />
-                      </View>
-                    )}
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.notifTitle} numberOfLines={1}>
-                        {item.title}
-                      </Text>
-                      <Text style={styles.notifBody} numberOfLines={2}>
-                        {item.body}
-                      </Text>
-                    </View>
-                    <Text style={styles.notifTime}>{item.timeLabel}</Text>
-                  </Pressable>
-                )}
-              />
-            )}
+            ))}
+          </View>
+        </View>
+      ) : null}
+
+      <View style={styles.card}>
+        <View style={styles.photosHeader}>
+          <Text style={styles.cardTitle}>Photos ({validPhotos.length})</Text>
+          <Pressable onPress={() => router.push('/edit-profile')}>
+            <Text style={styles.managePhotosLink}>Manage</Text>
           </Pressable>
-        </Pressable>
-      </Modal>
+        </View>
+        {validPhotos.length === 0 ? (
+          <View style={styles.noPhotosBox}>
+            <Ionicons name="images-outline" size={28} color={Colors.textMuted} />
+            <Text style={styles.cardBody}>
+              No uploaded photos visible yet. Tap Manage to upload clear photos.
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.photosGrid}>
+            {validPhotos.map((uri, idx) => (
+              <View key={`${uri}_${idx}`} style={styles.gridPhoto}>
+                {failedUris[uri] ? (
+                  <Pressable
+                    onPress={() =>
+                      setFailedUris((prev) => ({ ...prev, [uri]: false }))
+                    }
+                    style={styles.photoFallback}
+                  >
+                    <Ionicons name="image-outline" size={24} color={Colors.textMuted} />
+                    <Text style={styles.photoRetry}>Tap to reload</Text>
+                  </Pressable>
+                ) : (
+                  <Image
+                    source={{ uri }}
+                    style={StyleSheet.absoluteFill}
+                    resizeMode="cover"
+                    onError={() =>
+                      setFailedUris((prev) => ({ ...prev, [uri]: true }))
+                    }
+                  />
+                )}
+              </View>
+            ))}
+          </View>
+        )}
+      </View>
+
+      {currentUser.interests.length > 0 ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Interests</Text>
+          <View style={styles.chipsWrap}>
+            {currentUser.interests.map((tag) => (
+              <View key={tag} style={styles.chip}>
+                <Text style={styles.chipText}>{tag}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      ) : null}
     </ScreenContainer>
   );
 }
@@ -251,6 +232,11 @@ const styles = StyleSheet.create({
   title: {
     ...Typography.h1,
     color: Colors.textPrimary,
+  },
+  topBarActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
   },
   summaryCard: {
     backgroundColor: Colors.surface,
@@ -297,7 +283,21 @@ const styles = StyleSheet.create({
     ...Typography.caption,
     color: Colors.textSecondary,
     marginTop: 2,
+    marginBottom: Spacing.sm,
+  },
+  pendingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: Colors.surfaceTinted,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
     marginBottom: Spacing.md,
+  },
+  pendingPillText: {
+    ...Typography.captionBold,
+    color: Colors.primary,
   },
   completionHeader: {
     width: '100%',
@@ -331,6 +331,25 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
     width: '100%',
   },
+  upgradeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    backgroundColor: Colors.surfaceTinted,
+    borderRadius: Radii.lg,
+    padding: Spacing.md,
+    marginBottom: Spacing.md,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  upgradeTitle: {
+    ...Typography.bodyMedium,
+    color: Colors.textPrimary,
+  },
+  upgradeSub: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+  },
   card: {
     backgroundColor: Colors.surface,
     borderRadius: Radii.lg,
@@ -339,6 +358,20 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
     ...Shadows.card,
+  },
+  photosHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  managePhotosLink: {
+    ...Typography.captionBold,
+    color: Colors.primary,
+  },
+  noPhotosBox: {
+    alignItems: 'center',
+    gap: Spacing.xs,
+    paddingVertical: Spacing.md,
   },
   cardTitle: {
     ...Typography.h3,
@@ -374,97 +407,16 @@ const styles = StyleSheet.create({
     aspectRatio: 0.9,
     borderRadius: Radii.md,
     backgroundColor: Colors.surfaceTinted,
+    overflow: 'hidden',
   },
-  topBarActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.xs,
-  },
-  notifBtnWrap: {
-    position: 'relative',
-  },
-  notifBadge: {
-    position: 'absolute',
-    top: -2,
-    right: -2,
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: Colors.accent,
+  photoFallback: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 4,
-    borderWidth: 1.5,
-    borderColor: Colors.background,
+    gap: 4,
   },
-  notifBadgeText: {
-    color: Colors.textOnPrimary,
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: Colors.overlay,
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    backgroundColor: Colors.surface,
-    borderTopLeftRadius: Radii.xl,
-    borderTopRightRadius: Radii.xl,
-    padding: Spacing.lg,
-    gap: Spacing.sm,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: Spacing.xs,
-  },
-  modalTitle: {
-    ...Typography.h2,
-    color: Colors.textPrimary,
-  },
-  emptyNotif: {
-    alignItems: 'center',
-    paddingVertical: Spacing.xl,
-    gap: Spacing.xs,
-  },
-  emptyNotifTitle: {
-    ...Typography.h3,
-    color: Colors.textPrimary,
-  },
-  emptyNotifSub: {
-    ...Typography.body,
-    color: Colors.textSecondary,
-    textAlign: 'center',
-  },
-  notifRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.sm,
-    paddingVertical: Spacing.sm,
-  },
-  notifSep: {
-    height: 1,
-    backgroundColor: Colors.borderSubtle,
-  },
-  notifAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-  },
-  notifTitle: {
-    ...Typography.bodyMedium,
-    color: Colors.textPrimary,
-  },
-  notifBody: {
-    ...Typography.caption,
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
-  notifTime: {
+  photoRetry: {
     ...Typography.caption,
     color: Colors.textMuted,
   },
 });
-

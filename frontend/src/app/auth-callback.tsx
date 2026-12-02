@@ -14,13 +14,14 @@ export default function GoogleAuthCallbackScreen() {
   const { completeGoogleOAuthCode } = useApp();
   const [asyncError, setAsyncError] = useState<string | null>(null);
 
+  const validCode = typeof code === 'string' && code.length > 0 && code.length <= 512;
   const displayError =
     asyncError ||
-    (oauthError ? String(oauthError) : null) ||
-    (!code ? 'Missing Google sign-in authorization code.' : null);
+    (oauthError ? String(oauthError).slice(0, 180) : null) ||
+    (!validCode ? 'Missing or invalid Google sign-in authorization code.' : null);
 
   useEffect(() => {
-    if (oauthError || !code) return;
+    if (oauthError || !validCode) return;
 
     let cancelled = false;
     (async () => {

@@ -1,15 +1,28 @@
 import { UserProfile } from '../types/models';
 
+export const NON_BINARY_SUB_IDENTITIES = [
+  'Non-binary',
+  'Genderqueer',
+  'Genderfluid',
+  'Agender',
+  'Bigender',
+  'Trans Woman',
+  'Trans Man',
+  'Gay',
+  'Lesbian',
+  'Queer',
+] as const;
+
 export const CURRENT_USER_DEFAULT: UserProfile = {
   id: 'me',
   firstName: '',
   username: '',
   age: 24,
   dateOfBirth: '',
-  city: 'Chandigarh',
-  gender: 'Woman',
+  city: '',
+  gender: '',
   bio: '',
-  openTo: ['Dating', 'New friends'],
+  openTo: [],
   interests: [],
   photos: [],
   isVerified: false,

@@ -38,7 +38,8 @@ function toPublicUser(user, viewerId, req) {
     dateOfBirth: isSelf ? user.dateOfBirth || '' : '',
     city: user.city || 'Chandigarh',
     neighborhood: user.neighborhood || undefined,
-    gender: user.gender || 'Woman',
+    gender: user.gender || '',
+    subGender: user.subGender || undefined,
     bio: user.bio || '',
     openTo: user.openTo || [],
     interests: user.interests || [],
@@ -49,6 +50,16 @@ function toPublicUser(user, viewerId, req) {
     lifestyle: user.lifestyle || undefined,
     photos,
     isVerified: Boolean(user.isVerified),
+    ...(isSelf
+      ? {
+          rewindCount: Number(user.rewindCount || 0),
+          freeRewindsRemaining:
+            (user.subscriptionTier || 'free') !== 'free'
+              ? 999
+              : Math.max(0, 3 - Number(user.rewindCount || 0)),
+          subscriptionTier: user.subscriptionTier || 'free',
+        }
+      : {}),
     distanceKm:
       isSelf || settings.showDistance !== false ? user.distanceKm ?? 1.5 : undefined,
     isOnline:
@@ -61,14 +72,18 @@ async function serializeConversation(store, conv, viewerId, req) {
   const otherUser = otherId ? await store.getUserById(otherId) : null;
   if (!otherUser) return null;
 
-  const messages = (conv.messages || []).map((m) => ({
-    id: m.id,
-    conversationId: conv.id,
-    senderId: m.senderId,
-    text: m.text,
-    timestampLabel: m.timestampLabel,
-    createdAt: m.createdAt,
-  }));
+  const threeDaysAgo = Date.now() - 3 * 24 * 60 * 60 * 1000;
+  const messages = (conv.messages || [])
+    .filter((m) => Number(m.createdAt || 0) >= threeDaysAgo && (!m.expiresAt || m.expiresAt > Date.now()))
+    .map((m) => ({
+      id: m.id,
+      conversationId: conv.id,
+      senderId: m.senderId,
+      text: m.text,
+      timestampLabel: m.timestampLabel,
+      createdAt: m.createdAt,
+      expiresAt: m.expiresAt || Number(m.createdAt || Date.now()) + 3 * 24 * 60 * 60 * 1000,
+    }));
 
   const last = messages[messages.length - 1];
   const isRequest = !conv.isMutualMatch && conv.initiatedByUserId !== viewerId;

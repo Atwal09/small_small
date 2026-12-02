@@ -3,11 +3,34 @@ import Constants from 'expo-constants';
 const DEFAULT_PORT = 8787;
 const PRODUCTION_API_URL = 'https://affordating.workforme.space';
 
+function isLocalDevHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    /^10\.\d+\.\d+\.\d+$/.test(host) ||
+    /^192\.168\.\d+\.\d+$/.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host)
+  );
+}
+
 export function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   if (!trimmed) return getDefaultApiBaseUrl();
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `http://${trimmed}`;
+
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'http:' && !isLocalDevHost(parsed.hostname)) {
+      parsed.protocol = 'https:';
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return getDefaultApiBaseUrl();
+  }
 }
 
 /**

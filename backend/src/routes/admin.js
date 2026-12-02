@@ -1,11 +1,24 @@
 const crypto = require('node:crypto');
 const express = require('express');
 const { getStore, isUsingPostgres } = require('../db');
-const { emitToUser } = require('../realtime');
+const { emitToUser, emitToAdmins, disconnectUserSockets } = require('../realtime');
 const { sendPushToUser, isFcmConfigured } = require('../services/fcm');
-const { getRedisClient, isRedisEnabled, cacheDelPrefix } = require('../services/redis');
+const {
+  getRedisClient,
+  isRedisEnabled,
+  pingRedis,
+  cacheDelPrefix,
+  cacheGetJson,
+  cacheSetJson,
+} = require('../services/redis');
 const { isS3Enabled } = require('../services/storage');
 const { getMailProvider } = require('../services/mailer');
+const {
+  listFrameMetadata,
+  decryptFrameForAdmin,
+  retainFrames,
+  deleteFramesForVerification,
+} = require('../services/evidenceVault');
 const { authenticateAdmin, requireRole } = require('../middleware/adminAuth');
 const {
   addUserWarning,
@@ -163,6 +176,40 @@ async function listAllBlindPairs(store) {
   return pairs;
 }
 
+// 0. PENDING ADMIN BADGE COUNTS (Lightweight, cached 5s)
+router.get(
+  '/badges',
+  requireRole(['moderator', 'verification_reviewer', 'support_admin', 'analyst']),
+  asyncHandler(async (_req, res) => {
+    const cached = await cacheGetJson('admin:badges');
+    if (cached) return res.json(cached);
+
+    const store = getStore();
+    const [verifs, reports] = await Promise.all([
+      store.listVerificationSessions(1000),
+      listReportsWithCases(),
+    ]);
+
+    const pendingVerifications = verifs.filter((v) => v.status === 'MANUAL_REVIEW').length;
+    const openReports = reports.filter((r) =>
+      ['open', 'in_review', 'escalated'].includes(r.status),
+    ).length;
+    const flaggedItems = verifs.filter((v) => {
+      const level = v.padResult?.riskLevel;
+      return level === 'HIGH_RISK' || (v.riskIndicators || []).some((ri) => ri !== 'PAD_WEIGHTS_NOT_DEPLOYED_ON_DEVICE');
+    }).length;
+
+    const payload = {
+      pendingVerifications,
+      openReports,
+      flaggedItems,
+      totalPending: pendingVerifications + openReports,
+    };
+    await cacheSetJson('admin:badges', payload, 5);
+    res.json(payload);
+  }),
+);
+
 // 1. DASHBOARD KPIs
 router.get(
   '/dashboard',
@@ -182,7 +229,7 @@ router.get(
         listAllRawConversations(store),
         store.getActiveStories(0),
         store.getHangouts(),
-        store.listVerificationSessions(),
+        store.listVerificationSessions(5000),
         listReportsWithCases(),
         listAllBlindPairs(store),
       ]);
@@ -201,8 +248,20 @@ router.get(
     const mutualConvs = convs.filter((c) => c.isMutualMatch).length;
 
     const pendingVerifs = verifs.filter((v) => v.status === 'MANUAL_REVIEW').length;
-    const highRiskVerifs = verifs.filter((v) => (v.riskIndicators || []).length > 0).length;
-    const openReports = reports.filter((r) => r.status === 'open' || r.status === 'in_review').length;
+    const highRiskVerifs = verifs.filter(
+      (v) =>
+        v.padResult?.riskLevel === 'HIGH_RISK' ||
+        (v.riskIndicators || []).some((ri) => ri !== 'PAD_WEIGHTS_NOT_DEPLOYED_ON_DEVICE'),
+    ).length;
+    const openReports = reports.filter((r) =>
+      ['open', 'in_review', 'escalated'].includes(r.status),
+    ).length;
+
+    const activeStoriesCount = stories.filter((s) => {
+      const exp = s.expiresAt || Number(s.createdAt) + 24 * 3600 * 1000;
+      return now < exp;
+    }).length;
+    const activeHangoutsCount = hangouts.filter((h) => !h.expiresAt || now < h.expiresAt).length;
 
     const stageCounts = {
       stage1: users.filter((u) => Number(u.onboardingStage) === 1).length,
@@ -211,7 +270,7 @@ router.get(
       complete: users.filter((u) => u.onboardingStage === 'complete').length,
     };
 
-    const days = range === 'today' ? 1 : range === '30d' ? 14 : 7;
+    const days = range === 'today' ? 1 : range === '30d' ? 30 : 7;
     const registrationSeries = [];
     for (let i = days - 1; i >= 0; i--) {
       const start = now - (i + 1) * dayMs;
@@ -243,8 +302,8 @@ router.get(
         openChatConversations: openChatConvs,
         mutualMatchConversations: mutualConvs,
         messagesSent: totalMessages,
-        activeStories: stories.length,
-        activeHangouts: hangouts.length,
+        activeStories: activeStoriesCount,
+        activeHangouts: activeHangoutsCount,
         activeBlindDatePairings: blindPairs.filter((p) => p.status === 'active').length,
       },
       safetyMetrics: {
@@ -306,18 +365,36 @@ router.get(
   asyncHandler(async (req, res) => {
     const store = getStore();
     const user = await store.getUserById(req.params.id);
-    if (!user) return res.status(404).json({ error: 'User not found.' });
-    const [warnings, reports, verifs] = await Promise.all([
+    if (!user) {
+      const [reports, auditLogs] = await Promise.all([
+        listReportsWithCases(),
+        listAdminAuditLogs({ search: req.params.id, limit: 25 }),
+      ]);
+      return res.json({
+        deleted: true,
+        user: null,
+        moderation: {
+          warnings: [],
+          reportsAgainst: reports.filter((r) => r.targetUserId === req.params.id),
+          verifications: [],
+          adminAuditLogs: auditLogs,
+        },
+      });
+    }
+    const [warnings, reports, verifs, auditLogs] = await Promise.all([
       getWarningsForUser(user.id),
       listReportsWithCases(),
-      store.listVerificationSessions(),
+      store.listVerificationSessions(500),
+      listAdminAuditLogs({ search: user.id, limit: 25 }),
     ]);
     res.json({
+      deleted: false,
       user: safeUserForAdmin(user),
       moderation: {
         warnings,
         reportsAgainst: reports.filter((r) => r.targetUserId === user.id),
         verifications: verifs.filter((v) => v.userId === user.id),
+        adminAuditLogs: auditLogs,
       },
     });
   }),
@@ -325,12 +402,34 @@ router.get(
 
 router.post(
   '/users/:id/action',
-  requireRole(['moderator', 'support_admin']),
+  requireRole(['moderator', 'support_admin', 'verification_reviewer']),
   asyncHandler(async (req, res) => {
-    const { action, reason = '' } = req.body || {};
+    const { action, reason = '', notifyUser = false } = req.body || {};
     const store = getStore();
     const user = await store.getUserById(req.params.id);
     if (!user) return res.status(404).json({ error: 'User not found.' });
+
+    const role = req.adminActor.role;
+    if (
+      (action === 'grant_badge' || action === 'revoke_badge') &&
+      role !== 'super_admin' &&
+      role !== 'moderator' &&
+      role !== 'verification_reviewer'
+    ) {
+      return res.status(403).json({
+        error: 'Only verification reviewers, moderators, or super admins may grant or revoke verification badges.',
+      });
+    }
+    if ((action === 'suspend' || action === 'unsuspend' || action === 'force_reverification') && role === 'verification_reviewer') {
+      return res.status(403).json({
+        error: 'Verification reviewers cannot suspend or unsuspend accounts.',
+      });
+    }
+
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason) {
+      return res.status(400).json({ error: 'Audit reason is required for all admin actions.' });
+    }
 
     const prevStatus = user.safetySettings?.accountStatus || 'active';
     let updated = user;
@@ -338,36 +437,82 @@ router.post(
     if (action === 'suspend') {
       updated = await store.updateUser(user.id, {
         isOnline: false,
+        tokenVersion: Number(user.tokenVersion || 0) + 1,
         safetySettings: { ...user.safetySettings, accountStatus: 'suspended' },
       });
+      disconnectUserSockets(user.id);
+      if (notifyUser) {
+        await createInAppNotification({
+          id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
+          userId: user.id,
+          title: 'Account Suspended',
+          body: cleanReason,
+          deepLink: '/settings',
+          category: 'security',
+          createdAt: Date.now(),
+        });
+      }
     } else if (action === 'unsuspend') {
       updated = await store.updateUser(user.id, {
         safetySettings: { ...user.safetySettings, accountStatus: 'active' },
       });
+      if (notifyUser) {
+        await createInAppNotification({
+          id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
+          userId: user.id,
+          title: 'Account Reinstated',
+          body: cleanReason,
+          deepLink: '/(tabs)/discover',
+          category: 'security',
+          createdAt: Date.now(),
+        });
+      }
     } else if (action === 'force_reverification') {
       updated = await store.updateUser(user.id, {
         isVerified: false,
         onboardingStage: 3,
       });
-      await createInAppNotification({
-        id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
-        userId: user.id,
-        title: 'Re-verification Required',
-        body: reason || 'Please complete face verification to keep your verified status.',
-        deepLink: '/onboarding/step3',
-        category: 'security',
-        createdAt: Date.now(),
-      });
-      emitToUser(user.id, 'verification:updated', { status: 'RETRY_REQUIRED' });
+      if (notifyUser !== false) {
+        await createInAppNotification({
+          id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
+          userId: user.id,
+          title: 'Re-verification Required',
+          body: cleanReason,
+          deepLink: '/onboarding/step3',
+          category: 'security',
+          createdAt: Date.now(),
+        });
+        emitToUser(user.id, 'verification:updated', { status: 'RETRY_REQUIRED' });
+      }
     } else if (action === 'grant_badge') {
       if (Number(user.age || 0) < 18) {
         return res.status(400).json({ error: 'Cannot verify user under declared age 18.' });
       }
-      if (!reason) return res.status(400).json({ error: 'Audit reason is required.' });
       updated = await store.updateUser(user.id, { isVerified: true });
+      if (notifyUser) {
+        await createInAppNotification({
+          id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
+          userId: user.id,
+          title: 'Identity Verified!',
+          body: 'Your Affordating verification badge is now active.',
+          deepLink: '/(tabs)/profile',
+          category: 'security',
+          createdAt: Date.now(),
+        });
+      }
     } else if (action === 'revoke_badge') {
-      if (!reason) return res.status(400).json({ error: 'Audit reason is required.' });
       updated = await store.updateUser(user.id, { isVerified: false });
+      if (notifyUser) {
+        await createInAppNotification({
+          id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
+          userId: user.id,
+          title: 'Verification Badge Updated',
+          body: cleanReason,
+          deepLink: '/onboarding/step3',
+          category: 'security',
+          createdAt: Date.now(),
+        });
+      }
     } else {
       return res.status(400).json({ error: 'Invalid user action.' });
     }
@@ -379,15 +524,32 @@ router.post(
       targetResource: `user:${user.id}`,
       previousValue: { accountStatus: prevStatus, isVerified: user.isVerified },
       newValue: {
+        userId: user.id,
+        userEmail: user.email || user.phone || user.username,
+        actorEmail: req.adminActor.email,
+        action: `USER_${String(action).toUpperCase()}`,
+        comment: cleanReason,
+        notifiedUser: Boolean(notifyUser),
         accountStatus: updated.safetySettings?.accountStatus,
         isVerified: updated.isVerified,
         onboardingStage: updated.onboardingStage,
       },
-      reason,
+      reason: cleanReason,
       ipAddress: req.ip || '',
     });
 
-    res.json({ user: safeUserForAdmin(updated) });
+    emitToAdmins('admin:users:updated', { userId: user.id, action });
+    res.json({
+      user: safeUserForAdmin(updated),
+      actionSummary: {
+        userId: user.id,
+        email: user.email || user.phone || user.username,
+        action,
+        comment: cleanReason,
+        actorEmail: req.adminActor.email,
+        timestamp: Date.now(),
+      },
+    });
   }),
 );
 
@@ -401,19 +563,52 @@ router.delete(
     const user = await store.getUserById(req.params.id);
     if (!user) return res.status(404).json({ error: 'User not found.' });
     await store.deleteUserCascade(user.id);
+    disconnectUserSockets(user.id);
+    await cacheDelPrefix('discover:');
     await appendAdminAuditLog({
       adminId: req.adminActor.id,
       action: 'USER_DELETED',
       targetResource: `user:${user.id}`,
       previousValue: { email: user.email, username: user.username },
+      newValue: { userId: user.id, email: user.email, action: 'USER_DELETED', comment: reason },
       reason,
       ipAddress: req.ip || '',
     });
+    emitToAdmins('admin:users:updated', { userId: user.id, action: 'deleted' });
     res.json({ ok: true });
   }),
 );
 
 // 3. FACE VERIFICATION & PAD QUEUE
+function computeHonestRiskClassification(session) {
+  const realRisks = (session.riskIndicators || []).filter(
+    (ri) => ri !== 'PAD_WEIGHTS_NOT_DEPLOYED_ON_DEVICE',
+  );
+  const padStatus =
+    session.padResult?.padStatus ||
+    (session.padResult?.padModelLoaded ? 'MODEL_AVAILABLE' : 'MODEL_UNAVAILABLE');
+  const riskLevel =
+    session.padResult?.riskLevel ||
+    (realRisks.includes('STATIC_OR_FROZEN_FRAME') ||
+    realRisks.includes('DECLARED_AGE_BELOW_18') ||
+    realRisks.includes('PAD_SCORE_LOW')
+      ? 'HIGH_RISK'
+      : realRisks.length > 0
+        ? 'MEDIUM_RISK'
+        : padStatus !== 'MODEL_AVAILABLE'
+          ? 'MODEL_UNAVAILABLE'
+          : 'LOW_RISK');
+
+  return {
+    riskLevel,
+    padStatus,
+    riskReasons:
+      Array.isArray(session.padResult?.riskReasons) && session.padResult.riskReasons.length > 0
+        ? session.padResult.riskReasons
+        : realRisks.map((code) => ({ code, explanation: code })),
+  };
+}
+
 router.get(
   '/verifications',
   requireRole(['verification_reviewer', 'moderator', 'analyst']),
@@ -421,32 +616,43 @@ router.get(
     const statusFilter = String(req.query.status || '');
     const store = getStore();
     const [sessions, logs] = await Promise.all([
-      store.listVerificationSessions(),
+      store.listVerificationSessions(1000),
       store.listVerificationAuditLogs(),
     ]);
 
     const filtered = sessions.filter((s) => {
+      const cls = computeHonestRiskClassification(s);
       if (!statusFilter || statusFilter === 'ALL') return true;
-      if (statusFilter === 'HIGH_RISK') return (s.riskIndicators || []).length > 0;
+      if (statusFilter === 'HIGH_RISK') return cls.riskLevel === 'HIGH_RISK';
       return s.status === statusFilter;
     });
 
     const records = await Promise.all(
       filtered.map(async (s) => {
         const user = await store.getUserById(s.userId);
+        const cls = computeHonestRiskClassification(s);
         return {
           verificationId: s.id,
           userId: s.userId,
+          userEmail: user?.email || user?.phone || '',
+          userName: user?.firstName || '',
           userLabel: user ? `${user.firstName || 'User'} (${user.email || user.username})` : s.userId,
           declaredAge: user?.age ?? null,
           declaredGender: user?.gender ?? null,
           status: s.status,
           activeChallengeResults: s.activeChallengeResults,
           padResult: s.padResult,
+          padStatus: cls.padStatus,
+          riskLevel: cls.riskLevel,
+          riskReasons: cls.riskReasons,
           confidenceScore: s.confidenceScore,
           riskIndicators: s.riskIndicators,
           suspiciousIndicators: s.suspiciousIndicators,
+          evidenceFrameCount: Array.isArray(s.evidenceFrames) ? s.evidenceFrames.length : 0,
           failedReason: s.failedReason,
+          decisionComment: s.decisionComment || null,
+          decidedBy: s.decidedBy || null,
+          decidedAt: s.decidedAt || null,
           retryCount: s.retryCount,
           timestamp: s.updatedAt || s.createdAt,
           manualReviewStatus: s.manualReviewStatus,
@@ -459,13 +665,177 @@ router.get(
   }),
 );
 
+router.get(
+  '/verifications/:id',
+  requireRole(['verification_reviewer', 'moderator', 'analyst']),
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const record = await store.getVerificationSession(req.params.id);
+    if (!record) return res.status(404).json({ error: 'Verification record not found.' });
+
+    const [user, logs, allSessions, framesMeta] = await Promise.all([
+      store.getUserById(record.userId),
+      store.listVerificationAuditLogs(record.id),
+      store.listVerificationSessions(1000),
+      listFrameMetadata(record.id),
+    ]);
+
+    const cls = computeHonestRiskClassification(record);
+    const retryHistory = allSessions
+      .filter((s) => s.userId === record.userId)
+      .map((s) => ({
+        verificationId: s.id,
+        status: s.status,
+        retryCount: s.retryCount,
+        confidenceScore: s.confidenceScore,
+        riskLevel: computeHonestRiskClassification(s).riskLevel,
+        createdAt: s.createdAt,
+        updatedAt: s.updatedAt,
+      }));
+
+    // Merge stored evidence metadata with live vault status
+    const storedMap = new Map(framesMeta.map((f) => [f.id, f]));
+    const evidenceFrames = (record.evidenceFrames || []).map((meta) => {
+      const live = storedMap.get(meta.id);
+      return live
+        ? { ...meta, ...live, available: !live.deletedAt && !live.expired }
+        : { ...meta, available: false };
+    });
+
+    await store.appendVerificationAuditLog({
+      id: `audit_${crypto.randomUUID().slice(0, 10)}`,
+      verificationId: record.id,
+      userId: record.userId,
+      actorId: req.adminActor.id,
+      actorRole: req.adminActor.role,
+      action: 'ADMIN_VERIFICATION_VIEWED',
+      reason: `Viewed by ${req.adminActor.email}`,
+      metadata: { actorEmail: req.adminActor.email, ip: req.ip },
+      createdAt: Date.now(),
+    });
+
+    const canViewImages =
+      req.adminActor.role === 'super_admin' ||
+      req.adminActor.role === 'verification_reviewer' ||
+      req.adminActor.role === 'moderator';
+
+    res.json({
+      record: {
+        verificationId: record.id,
+        userId: record.userId,
+        status: record.status,
+        manualReviewStatus: record.manualReviewStatus,
+        confidenceScore: record.confidenceScore,
+        failedReason: record.failedReason,
+        decisionComment: record.decisionComment || null,
+        decidedBy: record.decidedBy || null,
+        decidedAt: record.decidedAt || null,
+        retentionReason: record.retentionReason || null,
+        retentionUntil: record.retentionUntil || null,
+        retentionBy: record.retentionBy || null,
+        retentionAt: record.retentionAt || null,
+        retryCount: record.retryCount,
+        expiresAt: record.expiresAt,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        activeChallengeResults: record.activeChallengeResults || [],
+        challenges: record.challenges || [],
+        padResult: record.padResult || null,
+        riskIndicators: record.riskIndicators || [],
+        suspiciousIndicators: record.suspiciousIndicators || [],
+        telemetrySummary: record.telemetrySummary || null,
+      },
+      riskClassification: cls,
+      user: user
+        ? {
+            id: user.id,
+            firstName: user.firstName,
+            lastName: user.lastName || '',
+            username: user.username,
+            email: user.email || '',
+            phone: user.phone || '',
+            age: user.age,
+            dateOfBirth: user.dateOfBirth || '',
+            gender: user.gender,
+            city: user.city,
+            isVerified: Boolean(user.isVerified),
+            accountStatus: user.safetySettings?.accountStatus || 'active',
+            createdAt: user.createdAt,
+          }
+        : null,
+      evidenceFrames: canViewImages
+        ? evidenceFrames
+        : evidenceFrames.map((f) => ({
+            id: f.id,
+            challengeStage: f.challengeStage,
+            capturedAt: f.capturedAt,
+            retained: f.retained,
+            deletedAt: f.deletedAt,
+            available: false,
+          })),
+      canViewImages,
+      retryHistory,
+      auditTrail: logs,
+    });
+  }),
+);
+
+router.get(
+  '/verifications/:id/frames/:frameId',
+  requireRole(['verification_reviewer', 'moderator']),
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const record = await store.getVerificationSession(req.params.id);
+    if (!record) return res.status(404).json({ error: 'Verification record not found.' });
+
+    const frame = await decryptFrameForAdmin(record.id, req.params.frameId);
+    if (!frame) {
+      return res.status(404).json({ error: 'Evidence frame expired, deleted, or not found.' });
+    }
+
+    await store.appendVerificationAuditLog({
+      id: `audit_${crypto.randomUUID().slice(0, 10)}`,
+      verificationId: record.id,
+      userId: record.userId,
+      actorId: req.adminActor.id,
+      actorRole: req.adminActor.role,
+      action: 'EVIDENCE_FRAME_VIEWED',
+      reason: `Viewed evidence frame ${frame.id} (${frame.challengeStage})`,
+      metadata: {
+        frameId: frame.id,
+        challengeStage: frame.challengeStage,
+        actorEmail: req.adminActor.email,
+        ip: req.ip,
+      },
+      createdAt: Date.now(),
+    });
+
+    res.setHeader('Content-Type', frame.mimeType || 'image/jpeg');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(frame.buffer);
+  }),
+);
+
 router.post(
   '/verifications/:id/decision',
   requireRole(['verification_reviewer', 'moderator']),
   asyncHandler(async (req, res) => {
-    const { decision, reason = '' } = req.body || {};
+    const {
+      decision,
+      reason = '',
+      retentionAction = 'delete',
+      retentionReason = '',
+      retentionDays = 14,
+      notifyUser = true,
+    } = req.body || {};
+
     if (!['approve', 'reject', 'request_reverification'].includes(decision)) {
       return res.status(400).json({ error: 'Invalid verification decision.' });
+    }
+    const cleanComment = String(reason || '').trim();
+    if (!cleanComment) {
+      return res.status(400).json({ error: 'Audit reason/comment is required for all verification decisions.' });
     }
 
     const store = getStore();
@@ -478,7 +848,19 @@ router.post(
       return res.status(400).json({ error: 'Age eligibility (<18) cannot be overridden.' });
     }
 
+    if (decision === 'reject' && !['delete', 'retain'].includes(retentionAction)) {
+      return res.status(400).json({
+        error: 'Rejection requires choosing either permanent deletion or safety-investigation retention.',
+      });
+    }
+    if (decision === 'reject' && retentionAction === 'retain' && !String(retentionReason || '').trim()) {
+      return res.status(400).json({
+        error: 'Documented investigation reason is required to retain verification images.',
+      });
+    }
+
     const now = Date.now();
+    const prevStatus = record.status;
     let nextStatus = record.status;
     let nextReviewStatus = record.manualReviewStatus;
     let nextUserVerified = user.isVerified;
@@ -501,11 +883,92 @@ router.post(
       nextOnboardingStage = 3;
     }
 
+    let evidenceLifecycle = { action: 'none' };
+    let retentionUntilTs = record.retentionUntil || null;
+    let cleanRetentionReason = record.retentionReason || null;
+
+    if (decision === 'approve') {
+      const purged = await deleteFramesForVerification(record.id, {
+        deletedReason: 'approved_auto_purge',
+      });
+      evidenceLifecycle = { action: 'deleted_on_approval', deletedCount: purged.deletedCount };
+      retentionUntilTs = null;
+      cleanRetentionReason = null;
+      await store.appendVerificationAuditLog({
+        id: `audit_${crypto.randomUUID().slice(0, 10)}`,
+        verificationId: record.id,
+        userId: user.id,
+        actorId: req.adminActor.id,
+        actorRole: req.adminActor.role,
+        action: 'EVIDENCE_DELETED_ON_APPROVAL',
+        reason: `All temporary evidence frames (${purged.deletedCount}) purged upon approval.`,
+        metadata: { actorEmail: req.adminActor.email, deletedCount: purged.deletedCount },
+        createdAt: now,
+      });
+    } else if (decision === 'reject') {
+      if (retentionAction === 'retain') {
+        const clampedDays = Math.max(1, Math.min(90, Number(retentionDays) || 14));
+        retentionUntilTs = now + clampedDays * 24 * 60 * 60 * 1000;
+        cleanRetentionReason = String(retentionReason).trim();
+        await retainFrames(record.id, {
+          reason: cleanRetentionReason,
+          adminId: req.adminActor.id,
+          retentionUntil: retentionUntilTs,
+        });
+        evidenceLifecycle = {
+          action: 'retained_for_investigation',
+          retentionReason: cleanRetentionReason,
+          retentionUntil: retentionUntilTs,
+          retentionDays: clampedDays,
+        };
+        await store.appendVerificationAuditLog({
+          id: `audit_${crypto.randomUUID().slice(0, 10)}`,
+          verificationId: record.id,
+          userId: user.id,
+          actorId: req.adminActor.id,
+          actorRole: req.adminActor.role,
+          action: 'EVIDENCE_RETAINED_FOR_INVESTIGATION',
+          reason: cleanRetentionReason,
+          metadata: {
+            actorEmail: req.adminActor.email,
+            retentionDays: clampedDays,
+            retentionUntil: retentionUntilTs,
+          },
+          createdAt: now,
+        });
+      } else {
+        const purged = await deleteFramesForVerification(record.id, {
+          deletedReason: 'rejected_permanent_delete',
+        });
+        retentionUntilTs = null;
+        cleanRetentionReason = null;
+        evidenceLifecycle = { action: 'deleted_on_rejection', deletedCount: purged.deletedCount };
+        await store.appendVerificationAuditLog({
+          id: `audit_${crypto.randomUUID().slice(0, 10)}`,
+          verificationId: record.id,
+          userId: user.id,
+          actorId: req.adminActor.id,
+          actorRole: req.adminActor.role,
+          action: 'EVIDENCE_DELETED_ON_REJECTION',
+          reason: `Evidence frames (${purged.deletedCount}) permanently deleted on rejection.`,
+          metadata: { actorEmail: req.adminActor.email, deletedCount: purged.deletedCount },
+          createdAt: now,
+        });
+      }
+    }
+
+    const latestRecord = (await store.getVerificationSession(record.id)) || record;
     const updated = await store.saveVerificationSession({
-      ...record,
+      ...latestRecord,
       status: nextStatus,
       manualReviewStatus: nextReviewStatus,
-      failedReason: reason || record.failedReason,
+      decisionComment: cleanComment,
+      decidedBy: req.adminActor.email,
+      decidedAt: now,
+      retentionReason: cleanRetentionReason,
+      retentionUntil: retentionUntilTs,
+      retentionBy: decision === 'reject' && retentionAction === 'retain' ? req.adminActor.email : null,
+      retentionAt: decision === 'reject' && retentionAction === 'retain' ? now : null,
       updatedAt: now,
     });
 
@@ -514,56 +977,101 @@ router.post(
       onboardingStage: nextOnboardingStage,
     });
 
-    await store.appendVerificationAuditLog({
+    const auditEntry = {
       id: `audit_${crypto.randomUUID().slice(0, 10)}`,
       verificationId: record.id,
       userId: user.id,
       actorId: req.adminActor.id,
       actorRole: req.adminActor.role,
       action: `ADMIN_${decision.toUpperCase()}`,
-      reason: String(reason || ''),
-      metadata: { ip: req.ip },
+      reason: cleanComment,
+      metadata: {
+        ip: req.ip,
+        userId: user.id,
+        userEmail: user.email || user.phone || '',
+        actorEmail: req.adminActor.email,
+        comment: cleanComment,
+        evidenceLifecycle,
+      },
       createdAt: now,
-    });
+    };
+    await store.appendVerificationAuditLog(auditEntry);
 
     await appendAdminAuditLog({
       adminId: req.adminActor.id,
       action: `VERIFICATION_${decision.toUpperCase()}`,
       targetResource: `verification:${record.id}`,
-      previousValue: { status: record.status },
-      newValue: { status: nextStatus },
-      reason,
+      previousValue: { status: prevStatus },
+      newValue: {
+        userId: user.id,
+        userEmail: user.email || user.phone || '',
+        actorEmail: req.adminActor.email,
+        action: decision,
+        comment: cleanComment,
+        status: nextStatus,
+        evidenceLifecycle,
+      },
+      reason: cleanComment,
       ipAddress: req.ip || '',
     });
 
-    await createInAppNotification({
-      id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
-      userId: user.id,
-      title:
-        decision === 'approve'
-          ? 'Identity Verified!'
-          : decision === 'reject'
-            ? 'Verification Declined'
-            : 'Re-verification Requested',
-      body: reason || `Your verification status is now ${nextStatus}.`,
-      deepLink: decision === 'approve' ? '/(tabs)/discover' : '/onboarding/step3',
-      category: 'security',
-      createdAt: now,
-    });
+    // Only notify user when status actually changes AND notifyUser is enabled
+    const statusChanged = prevStatus !== nextStatus;
+    if (notifyUser !== false && statusChanged) {
+      await createInAppNotification({
+        id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
+        userId: user.id,
+        title:
+          decision === 'approve'
+            ? 'Identity Verified!'
+            : decision === 'reject'
+              ? 'Verification Update Required'
+              : 'Re-verification Requested',
+        body: cleanComment,
+        deepLink: decision === 'approve' ? '/(tabs)/discover' : '/onboarding/step3',
+        category: 'security',
+        createdAt: now,
+      });
 
-    sendPushToUser(user.id, {
-      title: decision === 'approve' ? 'Identity Verified!' : 'Verification Update',
-      body: reason || `Status: ${nextStatus}`,
-      data: { type: 'verification' },
-    }).catch(() => {});
+      sendPushToUser(user.id, {
+        title: decision === 'approve' ? 'Identity Verified!' : 'Verification Update',
+        body: cleanComment,
+        data: { type: 'verification' },
+      }).catch(() => {});
+    }
 
     emitToUser(user.id, 'verification:updated', {
       verificationId: updated.id,
       status: updated.status,
       manualReviewStatus: updated.manualReviewStatus,
+      isVerified: nextUserVerified,
     });
+    emitToAdmins('admin:verifications:updated', { verificationId: updated.id, status: updated.status });
+    emitToAdmins('admin:badges:updated', { reason: 'verification_decided' });
+    await cacheDelPrefix('admin:badges');
 
-    res.json({ record: updated });
+    res.json({
+      record: updated,
+      user: {
+        id: user.id,
+        email: user.email || user.phone || '',
+        firstName: user.firstName || '',
+        username: user.username || '',
+        isVerified: nextUserVerified,
+      },
+      decisionSummary: {
+        userId: user.id,
+        email: user.email || user.phone || '',
+        action: decision,
+        comment: cleanComment,
+        actorId: req.adminActor.id,
+        actorEmail: req.adminActor.email,
+        actorRole: req.adminActor.role,
+        timestamp: now,
+      },
+      evidenceLifecycle,
+      auditEntry,
+    });
   }),
 );
 
@@ -879,12 +1387,14 @@ router.get(
       listReportsWithCases(),
     ]);
     if (!conv) return res.status(404).json({ error: 'Conversation not found.' });
-    const hasReport = conv.participantIds.some((pid) =>
-      reports.some((r) => r.targetUserId === pid || r.reporterId === pid),
+    const hasReport = reports.some(
+      (r) =>
+        conv.participantIds.includes(r.targetUserId) &&
+        conv.participantIds.includes(r.reporterId),
     );
     if (!hasReport) {
       return res.status(403).json({
-        error: 'Privacy policy: only reported conversations may be inspected.',
+        error: 'Privacy policy: only conversations directly reported between participants may be inspected.',
       });
     }
     await appendAdminAuditLog({
@@ -907,11 +1417,30 @@ router.get(
       store.listUsers(),
       listAllRawMatches(store),
       listAllRawConversations(store),
-      store.listVerificationSessions(),
+      store.listVerificationSessions(5000),
       listCampaigns(),
       listReportsWithCases(),
     ]);
     const verifiedVerifs = verifs.filter((v) => v.status === 'VERIFIED').length;
+    const decidedVerifs = verifs.filter((v) =>
+      ['VERIFIED', 'FAILED', 'MANUAL_REVIEW', 'RETRY_REQUIRED'].includes(v.status),
+    ).length;
+
+    const now = Date.now();
+    const dayMs = 24 * 3600 * 1000;
+    const dailySeries = [];
+    for (let i = 13; i >= 0; i--) {
+      const start = now - (i + 1) * dayMs;
+      const end = now - i * dayMs;
+      const label = new Date(end).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      dailySeries.push({
+        label,
+        users: users.filter((u) => u.createdAt >= start && u.createdAt < end).length,
+        matches: matches.filter((m) => m.createdAt >= start && m.createdAt < end).length,
+        verifications: verifs.filter((v) => v.createdAt >= start && v.createdAt < end).length,
+      });
+    }
+
     res.json({
       totals: {
         users: users.length,
@@ -919,11 +1448,13 @@ router.get(
         matches: matches.length,
         conversations: convs.length,
         messages: convs.reduce((s, c) => s + (c.messages?.length || 0), 0),
-        campaignsSent: campaigns.filter((c) => c.status === 'sent').length,
-        reportsOpen: reports.filter((r) => r.status === 'open').length,
+        campaignsSent: campaigns.filter((c) => c.status === 'sent' && Number(c.deliveredCount || 0) > 0).length,
+        reportsOpen: reports.filter((r) => ['open', 'in_review', 'escalated'].includes(r.status)).length,
+        verificationsTotal: verifs.length,
       },
       verificationPassRate:
-        verifs.length > 0 ? Math.round((verifiedVerifs / verifs.length) * 1000) / 10 : 0,
+        decidedVerifs > 0 ? Math.round((verifiedVerifs / decidedVerifs) * 1000) / 10 : 0,
+      dailySeries,
     });
   }),
 );
@@ -932,46 +1463,58 @@ router.get(
   '/health',
   requireRole(['moderator', 'verification_reviewer', 'support_admin', 'analyst']),
   asyncHandler(async (_req, res) => {
+    const store = getStore();
     const checks = [];
+
     const t0 = Date.now();
-    let pgOk = true;
+    let dbOk = true;
+    let dbMsg = 'OK';
     try {
-      await getStore().listUsers();
-    } catch {
-      pgOk = false;
+      await Promise.race([
+        typeof store.ping === 'function' ? store.ping() : store.init(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('DB ping timeout')), 2500)),
+      ]);
+    } catch (err) {
+      dbOk = false;
+      dbMsg = err.message || 'DB error';
     }
     checks.push({
       service: isUsingPostgres() ? 'PostgreSQL + PostGIS' : 'Local JSON Store',
-      status: pgOk ? 'operational' : 'degraded',
+      status: dbOk ? 'operational' : 'degraded',
+      detail: dbMsg,
       responseTimeMs: Date.now() - t0,
       lastCheck: Date.now(),
     });
 
     let redisLatency = 0;
     let redisStatus = isRedisEnabled() ? 'degraded' : 'in_memory_fallback';
+    let redisDetail = isRedisEnabled() ? 'Reconnecting' : 'In-memory fallback active';
     if (isRedisEnabled()) {
-      const r0 = Date.now();
       try {
-        await getRedisClient()?.ping();
-        redisLatency = Date.now() - r0;
+        redisLatency = await pingRedis(1500);
         redisStatus = 'operational';
-      } catch {
+        redisDetail = 'PONG';
+      } catch (err) {
+        redisLatency = 0;
         redisStatus = 'degraded';
+        redisDetail = err.message || 'Redis unreachable';
       }
     }
+
     checks.push(
-      { service: 'Redis + BullMQ', status: redisStatus, responseTimeMs: redisLatency, lastCheck: Date.now() },
-      { service: 'Socket.IO Realtime', status: 'operational', responseTimeMs: 1, lastCheck: Date.now() },
-      { service: 'FCM / Expo Push', status: isFcmConfigured() ? 'operational' : 'expo_fallback', responseTimeMs: 2, lastCheck: Date.now() },
-      { service: 'S3 / Media Storage', status: isS3Enabled() ? 'operational' : 'db_fallback', responseTimeMs: 2, lastCheck: Date.now() },
-      { service: `Email (${getMailProvider()})`, status: 'operational', responseTimeMs: 2, lastCheck: Date.now() },
+      { service: 'Redis + BullMQ', status: redisStatus, detail: redisDetail, responseTimeMs: redisLatency, lastCheck: Date.now() },
+      { service: 'Socket.IO Realtime', status: 'operational', detail: 'Active WebSocket hub', responseTimeMs: 1, lastCheck: Date.now() },
+      { service: 'FCM / Expo Push', status: isFcmConfigured() ? 'operational' : 'expo_fallback', detail: isFcmConfigured() ? 'Firebase Admin initialized' : 'Expo Push / In-app active', responseTimeMs: 1, lastCheck: Date.now() },
+      { service: 'S3 / Media Storage', status: isS3Enabled() ? 'operational' : 'db_fallback', detail: isS3Enabled() ? 'S3 bucket configured' : 'PostgreSQL/JSON media store', responseTimeMs: 1, lastCheck: Date.now() },
+      { service: `Email (${getMailProvider()})`, status: 'operational', detail: getMailProvider() === 'none' ? 'Dev OTP mode' : 'Provider configured', responseTimeMs: 1, lastCheck: Date.now() },
       {
         service: 'Google OAuth',
         status: process.env.GOOGLE_CLIENT_ID ? 'operational' : 'not_configured',
+        detail: process.env.GOOGLE_CLIENT_ID ? 'OAuth client configured' : 'Missing GOOGLE_CLIENT_ID',
         responseTimeMs: 1,
         lastCheck: Date.now(),
       },
-      { service: 'Backend API', status: 'operational', responseTimeMs: 1, lastCheck: Date.now() },
+      { service: 'Backend API', status: 'operational', detail: `Uptime ${Math.round(process.uptime())}s`, responseTimeMs: 1, lastCheck: Date.now() },
     );
 
     res.json({ checks });
@@ -1025,6 +1568,14 @@ router.get(
   }),
 );
 
+const VALID_ADMIN_ROLES = new Set([
+  'super_admin',
+  'moderator',
+  'verification_reviewer',
+  'support_admin',
+  'analyst',
+]);
+
 router.post(
   '/roles',
   requireRole(['super_admin']),
@@ -1033,9 +1584,20 @@ router.post(
     if (!email || !name || !role || !password) {
       return res.status(400).json({ error: 'Email, name, role, and password are required.' });
     }
+    if (!VALID_ADMIN_ROLES.has(role)) {
+      return res.status(400).json({ error: 'Invalid admin role.' });
+    }
+    if (String(password).length < 10) {
+      return res.status(400).json({ error: 'Admin password must be at least 10 characters.' });
+    }
+    const cleanEmail = String(email).trim().toLowerCase();
+    const existingList = await listAdminUsers();
+    if (existingList.some((a) => a.email.toLowerCase() === cleanEmail)) {
+      return res.status(409).json({ error: 'An admin account with this email already exists.' });
+    }
     const admin = await createAdminUser({
       id: `adm_${crypto.randomUUID().slice(0, 8)}`,
-      email: String(email).trim().toLowerCase(),
+      email: cleanEmail,
       name: String(name).trim(),
       role,
       passwordHash: hashPassword(password),
@@ -1061,8 +1623,26 @@ router.patch(
   requireRole(['super_admin']),
   asyncHandler(async (req, res) => {
     const { role, status } = req.body || {};
+    if (role !== undefined && !VALID_ADMIN_ROLES.has(role)) {
+      return res.status(400).json({ error: 'Invalid admin role.' });
+    }
+    if (status !== undefined && !['active', 'suspended'].includes(status)) {
+      return res.status(400).json({ error: 'Invalid status value.' });
+    }
     const existing = await getAdminById(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Admin not found.' });
+
+    const allAdmins = await listAdminUsers();
+    const activeSuperAdmins = allAdmins.filter((a) => a.role === 'super_admin' && a.status === 'active');
+    if (
+      existing.role === 'super_admin' &&
+      existing.status === 'active' &&
+      activeSuperAdmins.length <= 1 &&
+      ((role && role !== 'super_admin') || status === 'suspended')
+    ) {
+      return res.status(400).json({ error: 'Cannot demote or suspend the last active super_admin.' });
+    }
+
     const updated = await updateAdminUser(existing.id, {
       ...(role ? { role } : {}),
       ...(status ? { status } : {}),
@@ -1098,21 +1678,29 @@ router.get(
   asyncHandler(async (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase();
     if (!q) return res.json({ users: [], verifications: [], reports: [], hangouts: [] });
+    const role = req.adminActor.role;
+    const canSeeUsers = role !== 'verification_reviewer';
     const store = getStore();
     const [users, verifs, reports, hangouts] = await Promise.all([
-      store.listUsers(),
-      store.listVerificationSessions(),
-      listReportsWithCases(),
-      store.getHangouts(),
+      canSeeUsers ? store.listUsers() : Promise.resolve([]),
+      store.listVerificationSessions(500),
+      canSeeUsers ? listReportsWithCases() : Promise.resolve([]),
+      canSeeUsers ? store.getHangouts() : Promise.resolve([]),
     ]);
     res.json({
-      users: users
-        .filter((u) => `${u.id} ${u.firstName} ${u.username} ${u.email}`.toLowerCase().includes(q))
-        .slice(0, 5)
-        .map((u) => safeUserForAdmin(u)),
+      users: canSeeUsers
+        ? users
+            .filter((u) => `${u.id} ${u.firstName} ${u.username} ${u.email}`.toLowerCase().includes(q))
+            .slice(0, 5)
+            .map((u) => safeUserForAdmin(u))
+        : [],
       verifications: verifs.filter((v) => `${v.id} ${v.userId}`.toLowerCase().includes(q)).slice(0, 5),
-      reports: reports.filter((r) => `${r.id} ${r.reason} ${r.targetUserId}`.toLowerCase().includes(q)).slice(0, 5),
-      hangouts: hangouts.filter((h) => `${h.id} ${h.title} ${h.location}`.toLowerCase().includes(q)).slice(0, 5),
+      reports: canSeeUsers
+        ? reports.filter((r) => `${r.id} ${r.reason} ${r.targetUserId}`.toLowerCase().includes(q)).slice(0, 5)
+        : [],
+      hangouts: canSeeUsers
+        ? hangouts.filter((h) => `${h.id} ${h.title} ${h.location}`.toLowerCase().includes(q)).slice(0, 5)
+        : [],
     });
   }),
 );

@@ -11,9 +11,18 @@ function createPool() {
       !/localhost|127\.0\.0\.1/.test(connectionString) &&
       process.env.DATABASE_SSL !== 'false');
 
+  const sslConfig = useSsl
+    ? {
+        rejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED === 'false' ? false : true,
+        ...(process.env.DATABASE_CA_CERT ? { ca: process.env.DATABASE_CA_CERT } : {}),
+      }
+    : undefined;
+
   return new Pool({
     connectionString,
-    ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+    connectionTimeoutMillis: 5000,
+    query_timeout: 12000,
+    ...(sslConfig ? { ssl: sslConfig } : {}),
   });
 }
 
@@ -40,7 +49,8 @@ function mapUserRow(r) {
     dateOfBirth: r.date_of_birth || '',
     city: r.city || 'Chandigarh',
     neighborhood: r.neighborhood || undefined,
-    gender: r.gender || 'Woman',
+    gender: r.gender || '',
+    subGender: r.sub_gender || undefined,
     bio: r.bio || '',
     openTo: Array.isArray(r.open_to) ? r.open_to : [],
     interests: Array.isArray(r.interests) ? r.interests : [],
@@ -51,6 +61,9 @@ function mapUserRow(r) {
     lifestyle: r.lifestyle || undefined,
     photos: Array.isArray(r.photos) ? r.photos : [],
     isVerified: Boolean(r.is_verified),
+    tokenVersion: Number(r.token_version || 0),
+    rewindCount: Number(r.rewind_count || 0),
+    subscriptionTier: r.subscription_tier || 'free',
     latitude: Number(r.latitude ?? 30.7333),
     longitude: Number(r.longitude ?? 76.7794),
     distanceKm: Number(r.distance_km ?? 1.5),
@@ -100,6 +113,9 @@ function mapHangoutRow(r) {
     maxPeople: Number(r.max_people),
     interestedUserIds: Array.isArray(r.interested_user_ids) ? r.interested_user_ids : [],
     joinRequests: Array.isArray(r.join_requests) ? r.join_requests : [],
+    expiresAt: r.expires_at ? Number(r.expires_at) : null,
+    archiveExpiresAt: r.archive_expires_at ? Number(r.archive_expires_at) : null,
+    expiryNotified: Boolean(r.expiry_notified),
     createdAt: Number(r.created_at),
   };
 }
@@ -230,13 +246,18 @@ class PgStore {
     }
   }
 
+  async ping() {
+    await this.init();
+    await this.getPool().query('SELECT 1');
+  }
+
   async saveOtp(key, entry) {
     await this.init();
     await this.getPool().query(
-      `INSERT INTO otps (contact_key, code, provider, contact, expires_at)
-       VALUES ($1,$2,$3,$4,$5)
-       ON CONFLICT (contact_key) DO UPDATE SET code = EXCLUDED.code, expires_at = EXCLUDED.expires_at`,
-      [key, entry.code, entry.provider, entry.contact, entry.expiresAt],
+      `INSERT INTO otps (contact_key, code, provider, contact, expires_at, failed_attempts)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (contact_key) DO UPDATE SET code = EXCLUDED.code, expires_at = EXCLUDED.expires_at, failed_attempts = 0`,
+      [key, entry.code, entry.provider, entry.contact, entry.expiresAt, entry.failedAttempts || 0],
     );
   }
 
@@ -247,12 +268,26 @@ class PgStore {
       [key],
     );
     if (!rows[0]) return null;
+    if (Number(rows[0].expires_at) < Date.now()) {
+      await this.deleteOtp(key);
+      return null;
+    }
     return {
       code: rows[0].code,
       provider: rows[0].provider,
       contact: rows[0].contact,
       expiresAt: Number(rows[0].expires_at),
+      failedAttempts: Number(rows[0].failed_attempts || 0),
     };
+  }
+
+  async incrementOtpFailure(key) {
+    await this.init();
+    const { rows } = await this.getPool().query(
+      'UPDATE otps SET failed_attempts = COALESCE(failed_attempts, 0) + 1 WHERE contact_key = $1 RETURNING failed_attempts',
+      [key],
+    );
+    return Number(rows[0]?.failed_attempts || 0);
   }
 
   async deleteOtp(key) {
@@ -289,10 +324,10 @@ class PgStore {
     await this.getPool().query(
       `INSERT INTO users (
         id, phone, email, onboarding_stage, first_name, last_name, username, age, date_of_birth,
-        city, neighborhood, latitude, longitude, location, gender, bio, open_to, interests, profession, education, height,
-        dietary, lifestyle, photos, is_verified, distance_km, is_online, safety_settings, created_at
+        city, neighborhood, latitude, longitude, location, gender, sub_gender, bio, open_to, interests, profession, education, height,
+        dietary, lifestyle, photos, is_verified, distance_km, is_online, safety_settings, token_version, rewind_count, subscription_tier, created_at
       ) VALUES (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,ST_SetSRID(ST_MakePoint($13, $12), 4326)::geography,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,ST_SetSRID(ST_MakePoint($13, $12), 4326)::geography,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32
       ) ON CONFLICT (id) DO NOTHING`,
       [
         u.id,
@@ -308,7 +343,8 @@ class PgStore {
         u.neighborhood || null,
         lat,
         lng,
-        u.gender || 'Woman',
+        u.gender ?? '',
+        u.subGender || null,
         u.bio || '',
         JSON.stringify(u.openTo || []),
         JSON.stringify(u.interests || []),
@@ -322,6 +358,9 @@ class PgStore {
         u.distanceKm ?? 1.5,
         Boolean(u.isOnline),
         JSON.stringify(u.safetySettings || {}),
+        Number(u.tokenVersion || 0),
+        Number(u.rewindCount || 0),
+        u.subscriptionTier || 'free',
         u.createdAt || Date.now(),
       ],
     );
@@ -340,9 +379,9 @@ class PgStore {
         onboarding_stage=$2, first_name=$3, last_name=$4, username=$5, age=$6, date_of_birth=$7,
         city=$8, neighborhood=$9, latitude=$10, longitude=$11,
         location=ST_SetSRID(ST_MakePoint($11, $10), 4326)::geography,
-        gender=$12, bio=$13, open_to=$14, interests=$15, profession=$16,
-        education=$17, height=$18, dietary=$19, lifestyle=$20, photos=$21, is_verified=$22,
-        is_online=$23, safety_settings=$24
+        gender=$12, sub_gender=$13, bio=$14, open_to=$15, interests=$16, profession=$17,
+        education=$18, height=$19, dietary=$20, lifestyle=$21, photos=$22, is_verified=$23,
+        is_online=$24, safety_settings=$25, token_version=$26, rewind_count=$27, subscription_tier=$28
        WHERE id=$1`,
       [
         id,
@@ -356,7 +395,8 @@ class PgStore {
         merged.neighborhood || null,
         lat,
         lng,
-        merged.gender || 'Woman',
+        merged.gender ?? '',
+        merged.subGender || null,
         merged.bio || '',
         JSON.stringify(merged.openTo || []),
         JSON.stringify(merged.interests || []),
@@ -369,6 +409,9 @@ class PgStore {
         Boolean(merged.isVerified),
         Boolean(merged.isOnline),
         JSON.stringify(merged.safetySettings || {}),
+        Number(merged.tokenVersion || 0),
+        Number(merged.rewindCount || 0),
+        merged.subscriptionTier || 'free',
       ],
     );
     return this.getUserById(id);
@@ -377,6 +420,10 @@ class PgStore {
   async deleteUserCascade(id) {
     await this.init();
     const pool = this.getPool();
+    await pool.query('DELETE FROM biometric_evidence_frames WHERE user_id = $1', [id]);
+    await pool.query('DELETE FROM verification_audit_logs WHERE user_id = $1', [id]);
+    await pool.query('DELETE FROM media_uploads WHERE user_id = $1', [id]);
+    await pool.query('DELETE FROM reports WHERE reporter_id = $1 OR target_user_id = $1', [id]);
     await pool.query('DELETE FROM conversations WHERE user_a_id = $1 OR user_b_id = $1', [id]);
     await pool.query('DELETE FROM matches WHERE user_a_id = $1 OR user_b_id = $1', [id]);
     await pool.query('DELETE FROM users WHERE id = $1', [id]);
@@ -532,9 +579,14 @@ class PgStore {
   async _hydrateConversations(convRows) {
     if (convRows.length === 0) return [];
     const ids = convRows.map((c) => c.id);
+    const threeDaysAgo = Date.now() - 3 * 24 * 60 * 60 * 1000;
     const { rows: msgRows } = await this.getPool().query(
-      'SELECT * FROM messages WHERE conversation_id = ANY($1::text[]) ORDER BY created_at ASC',
-      [ids],
+      `SELECT * FROM messages
+       WHERE conversation_id = ANY($1::text[])
+         AND created_at >= $2
+         AND (expires_at IS NULL OR expires_at > $3)
+       ORDER BY created_at ASC`,
+      [ids, threeDaysAgo, Date.now()],
     );
     const byConv = new Map();
     for (const m of msgRows) {
@@ -610,9 +662,10 @@ class PgStore {
     const conv = await this.getConversationById(convId);
     if (!conv) return null;
 
+    const expiresAt = message.expiresAt || Number(message.createdAt || Date.now()) + 3 * 24 * 60 * 60 * 1000;
     await pool.query(
-      `INSERT INTO messages (id, conversation_id, sender_id, text, timestamp_label, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6)`,
+      `INSERT INTO messages (id, conversation_id, sender_id, text, timestamp_label, created_at, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
       [
         message.id,
         convId,
@@ -620,6 +673,7 @@ class PgStore {
         message.text,
         message.timestampLabel,
         message.createdAt,
+        expiresAt,
       ],
     );
 
@@ -663,6 +717,9 @@ class PgStore {
       imageUrl: r.image_url,
       caption: r.caption || '',
       createdAt: Number(r.created_at),
+      expiresAt: r.expires_at ? Number(r.expires_at) : null,
+      archiveExpiresAt: r.archive_expires_at ? Number(r.archive_expires_at) : null,
+      expiryNotified: Boolean(r.expiry_notified),
       viewedBy: Array.isArray(r.viewed_by) ? r.viewed_by : [],
     }));
   }
@@ -670,18 +727,32 @@ class PgStore {
   async createStory(story) {
     await this.init();
     await this.getPool().query(
-      `INSERT INTO stories (id, user_id, image_url, caption, created_at, viewed_by)
-       VALUES ($1,$2,$3,$4,$5,$6)`,
+      `INSERT INTO stories (id, user_id, image_url, caption, created_at, expires_at, archive_expires_at, expiry_notified, viewed_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
       [
         story.id,
         story.userId,
         story.imageUrl,
         story.caption || '',
         story.createdAt,
+        story.expiresAt || null,
+        story.archiveExpiresAt || null,
+        Boolean(story.expiryNotified),
         JSON.stringify(story.viewedBy || []),
       ],
     );
     return story;
+  }
+
+  async deleteStory(storyId) {
+    await this.init();
+    const { rowCount } = await this.getPool().query('DELETE FROM stories WHERE id = $1', [storyId]);
+    return rowCount > 0;
+  }
+
+  async markStoryExpiryNotified(storyId) {
+    await this.init();
+    await this.getPool().query('UPDATE stories SET expiry_notified = TRUE WHERE id = $1', [storyId]);
   }
 
   async markStoryViewed(storyId, userId) {
@@ -722,8 +793,8 @@ class PgStore {
   async createHangout(h) {
     await this.init();
     await this.getPool().query(
-      `INSERT INTO hangouts (id, host_id, distance_km, date_label, time_label, location, category, title, description, cover_image_url, max_people, interested_user_ids, join_requests, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+      `INSERT INTO hangouts (id, host_id, distance_km, date_label, time_label, location, category, title, description, cover_image_url, max_people, interested_user_ids, join_requests, expires_at, archive_expires_at, expiry_notified, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [
         h.id,
         h.hostId,
@@ -738,10 +809,24 @@ class PgStore {
         h.maxPeople,
         JSON.stringify(h.interestedUserIds || []),
         JSON.stringify(h.joinRequests || []),
+        h.expiresAt || null,
+        h.archiveExpiresAt || null,
+        Boolean(h.expiryNotified),
         h.createdAt,
       ],
     );
     return this.getHangoutById(h.id);
+  }
+
+  async deleteHangout(id) {
+    await this.init();
+    const { rowCount } = await this.getPool().query('DELETE FROM hangouts WHERE id = $1', [id]);
+    return rowCount > 0;
+  }
+
+  async markHangoutExpiryNotified(id) {
+    await this.init();
+    await this.getPool().query('UPDATE hangouts SET expiry_notified = TRUE WHERE id = $1', [id]);
   }
 
   async updateHangout(id, patch) {
@@ -868,8 +953,11 @@ class PgStore {
       `INSERT INTO verification_sessions (
         id, user_id, nonce, status, challenges, active_challenge_results, pad_result,
         confidence_score, risk_indicators, suspicious_indicators, failed_reason,
-        retry_count, manual_review_status, nonce_consumed, expires_at, created_at, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+        retry_count, manual_review_status, nonce_consumed,
+        evidence_frames, telemetry_summary, decision_comment, decided_by, decided_at,
+        retention_reason, retention_until, retention_by, retention_at,
+        expires_at, created_at, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
       ON CONFLICT (id) DO UPDATE SET
         nonce = EXCLUDED.nonce,
         status = EXCLUDED.status,
@@ -883,6 +971,15 @@ class PgStore {
         retry_count = EXCLUDED.retry_count,
         manual_review_status = EXCLUDED.manual_review_status,
         nonce_consumed = EXCLUDED.nonce_consumed,
+        evidence_frames = EXCLUDED.evidence_frames,
+        telemetry_summary = EXCLUDED.telemetry_summary,
+        decision_comment = EXCLUDED.decision_comment,
+        decided_by = EXCLUDED.decided_by,
+        decided_at = EXCLUDED.decided_at,
+        retention_reason = EXCLUDED.retention_reason,
+        retention_until = EXCLUDED.retention_until,
+        retention_by = EXCLUDED.retention_by,
+        retention_at = EXCLUDED.retention_at,
         expires_at = EXCLUDED.expires_at,
         updated_at = EXCLUDED.updated_at`,
       [
@@ -900,6 +997,15 @@ class PgStore {
         Number(entry.retryCount || 0),
         entry.manualReviewStatus || 'none',
         Boolean(entry.nonceConsumed),
+        JSON.stringify(entry.evidenceFrames || []),
+        entry.telemetrySummary ? JSON.stringify(entry.telemetrySummary) : null,
+        entry.decisionComment || null,
+        entry.decidedBy || null,
+        entry.decidedAt || null,
+        entry.retentionReason || null,
+        entry.retentionUntil || null,
+        entry.retentionBy || null,
+        entry.retentionAt || null,
         entry.expiresAt,
         entry.createdAt,
         entry.updatedAt,
@@ -917,12 +1023,52 @@ class PgStore {
     return rows[0] ? mapVerificationRow(rows[0]) : null;
   }
 
-  async listVerificationSessions() {
+  async listVerificationSessions(limit = 1000) {
     await this.init();
     const { rows } = await this.getPool().query(
-      'SELECT * FROM verification_sessions ORDER BY updated_at DESC LIMIT 200',
+      'SELECT * FROM verification_sessions ORDER BY updated_at DESC LIMIT $1',
+      [Math.min(5000, Math.max(1, Number(limit) || 1000))],
     );
     return rows.map(mapVerificationRow);
+  }
+
+  async getUserNotificationLastSeen(userId) {
+    await this.init();
+    const { rows } = await this.getPool().query(
+      'SELECT last_seen_at FROM user_notification_state WHERE user_id = $1',
+      [userId],
+    );
+    return Number(rows[0]?.last_seen_at || 0);
+  }
+
+  async markNotificationsSeen(userId, ts = Date.now()) {
+    await this.init();
+    await this.getPool().query(
+      `INSERT INTO user_notification_state (user_id, last_seen_at)
+       VALUES ($1, $2)
+       ON CONFLICT (user_id) DO UPDATE SET last_seen_at = GREATEST(user_notification_state.last_seen_at, EXCLUDED.last_seen_at)`,
+      [userId, ts],
+    );
+    return ts;
+  }
+
+  async purgeExpiredContent() {
+    await this.init();
+    const now = Date.now();
+    const threeDaysAgo = now - 3 * 24 * 60 * 60 * 1000;
+    const pool = this.getPool();
+    await pool.query(
+      'DELETE FROM messages WHERE (expires_at IS NOT NULL AND expires_at <= $1) OR created_at < $2',
+      [now, threeDaysAgo],
+    );
+    await pool.query(
+      'DELETE FROM stories WHERE (archive_expires_at IS NOT NULL AND archive_expires_at <= $1) OR created_at < $2',
+      [now, now - 5 * 24 * 60 * 60 * 1000],
+    );
+    await pool.query(
+      'DELETE FROM hangouts WHERE archive_expires_at IS NOT NULL AND archive_expires_at <= $1',
+      [now],
+    );
   }
 
   async appendVerificationAuditLog(log) {
@@ -1020,6 +1166,15 @@ function mapVerificationRow(r) {
     retryCount: Number(r.retry_count || 0),
     manualReviewStatus: r.manual_review_status || 'none',
     nonceConsumed: Boolean(r.nonce_consumed),
+    evidenceFrames: Array.isArray(r.evidence_frames) ? r.evidence_frames : [],
+    telemetrySummary: r.telemetry_summary || null,
+    decisionComment: r.decision_comment || null,
+    decidedBy: r.decided_by || null,
+    decidedAt: r.decided_at ? Number(r.decided_at) : null,
+    retentionReason: r.retention_reason || null,
+    retentionUntil: r.retention_until ? Number(r.retention_until) : null,
+    retentionBy: r.retention_by || null,
+    retentionAt: r.retention_at ? Number(r.retention_at) : null,
     expiresAt: Number(r.expires_at),
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),

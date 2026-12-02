@@ -22,7 +22,8 @@ export interface UserProfile {
   dateOfBirth: string;
   city: string;
   neighborhood?: string;
-  gender: GenderOption;
+  gender: GenderOption | '';
+  subGender?: string;
   bio: string;
   openTo: IntentOption[];
   interests: string[];
@@ -53,6 +54,7 @@ export interface DiscoveryFilters {
   ageMax: number;
   intent: IntentOption | 'All';
   genderPreference?: GenderPreference;
+  showMeIdentities?: string[];
   verifiedOnly: boolean;
 }
 
@@ -94,6 +96,8 @@ export interface NearbyStory {
   caption: string;
   timeAgoLabel: string;
   viewed: boolean;
+  expiresAt?: number;
+  archiveExpiresAt?: number;
 }
 
 export interface HangoutJoinRequest {
@@ -121,6 +125,8 @@ export interface Hangout {
   hasRequestedJoin: boolean;
   joinStatus?: 'pending' | 'approved' | 'declined' | null;
   joinRequests?: HangoutJoinRequest[];
+  expiresAt?: number;
+  archiveExpiresAt?: number;
 }
 
 export interface SafetySettings {
@@ -130,8 +136,11 @@ export interface SafetySettings {
   allowOpenChatNotes: boolean;
   storyExpiryHours?: 6 | 12 | 24 | 48;
   genderPreference?: GenderPreference;
+  showMeIdentities?: string[];
   intentPreference?: IntentOption | 'All';
   genderIdentityLabel?: string;
+  rewindCount?: number;
+  subscriptionTier?: 'free' | 'plus';
   openChatWho?: 'verified' | 'hangouts' | 'everyone';
   filterRepeatedOpeners?: boolean;
   paused?: boolean;

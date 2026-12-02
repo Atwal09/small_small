@@ -5,8 +5,80 @@ const { sendPushToUser } = require('./fcm');
 let queue = null;
 let worker = null;
 let workerConnection = null;
+let cleanupTimer = null;
+
+async function runRetentionSweep() {
+  try {
+    const { getStore } = require('../db');
+    const { purgeExpiredEvidenceFrames } = require('./evidenceVault');
+    const { createInAppNotification } = require('../stores/adminStore');
+    const { emitToUser, emitToAdmins } = require('../realtime');
+    const crypto = require('node:crypto');
+
+    const purgedVerifs = await purgeExpiredEvidenceFrames().catch(() => []);
+    if (purgedVerifs.length > 0) {
+      emitToAdmins('admin:verifications:updated', { purged: purgedVerifs });
+    }
+
+    const store = getStore();
+    await store.init();
+    const now = Date.now();
+
+    // Notify owners once when their Story or Hangout times out (enters 3-day archive)
+    const stories = await store.getActiveStories(0).catch(() => []);
+    for (const s of stories) {
+      if (s.expiryNotified) continue;
+      const owner = await store.getUserById(s.userId);
+      const expHours = Number(owner?.safetySettings?.storyExpiryHours || 24);
+      const expiresAt = s.expiresAt || s.createdAt + expHours * 3600 * 1000;
+      if (now >= expiresAt) {
+        await store.markStoryExpiryNotified(s.id).catch(() => {});
+        await createInAppNotification({
+          id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
+          userId: s.userId,
+          title: 'Story Timed Out & Archived',
+          body: 'Your story has ended and moved to your 3-day archive before automatic deletion.',
+          deepLink: '/(tabs)/explore',
+          category: 'system',
+          createdAt: now,
+        }).catch(() => {});
+        emitToUser(s.userId, 'story:expired', { storyId: s.id });
+      }
+    }
+
+    const hangouts = await store.getHangouts().catch(() => []);
+    for (const h of hangouts) {
+      if (h.expiryNotified || !h.expiresAt || now < h.expiresAt) continue;
+      await store.markHangoutExpiryNotified(h.id).catch(() => {});
+      await createInAppNotification({
+        id: `inapp_${crypto.randomUUID().slice(0, 10)}`,
+        userId: h.hostId,
+        title: 'Hangout Ended & Archived',
+        body: `"${h.title}" reached its end time and is archived for 3 days.`,
+        deepLink: '/(tabs)/explore',
+        category: 'system',
+        createdAt: now,
+      }).catch(() => {});
+      emitToUser(h.hostId, 'hangout:expired', { hangoutId: h.id });
+    }
+
+    if (typeof store.purgeExpiredContent === 'function') {
+      await store.purgeExpiredContent().catch(() => {});
+    }
+  } catch (err) {
+    console.warn('[RetentionSweep] Warning:', err.message);
+  }
+}
 
 function initJobs() {
+  if (!cleanupTimer) {
+    cleanupTimer = setInterval(() => {
+      void runRetentionSweep();
+    }, 10 * 60 * 1000);
+    if (typeof cleanupTimer.unref === 'function') {
+      cleanupTimer.unref();
+    }
+  }
   if (!isRedisEnabled()) return;
   if (queue) return;
 
@@ -100,6 +172,10 @@ function enqueueCampaignJob(campaignId, delayMs = 0) {
 }
 
 async function closeJobs() {
+  if (cleanupTimer) {
+    clearInterval(cleanupTimer);
+    cleanupTimer = null;
+  }
   if (worker) {
     await worker.close().catch(() => {});
     worker = null;
@@ -116,6 +192,7 @@ async function closeJobs() {
 
 module.exports = {
   initJobs,
+  runRetentionSweep,
   enqueuePushNotification,
   enqueueCampaignJob,
   closeJobs,

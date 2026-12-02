@@ -42,6 +42,8 @@ router.post(
     if (
       !target ||
       target.id === meId ||
+      target.safetySettings?.accountStatus === 'suspended' ||
+      target.safetySettings?.accountStatus === 'deactivated' ||
       (await store.isBlockedBetween(meId, targetUserId))
     ) {
       return res.status(404).json({ error: 'User not found.' });
@@ -113,6 +115,9 @@ router.post(
       : undefined;
     if (!text) {
       return res.status(400).json({ error: 'Message cannot be empty.' });
+    }
+    if (text.length > 2000) {
+      return res.status(400).json({ error: 'Message exceeds maximum length of 2000 characters.' });
     }
 
     const store = getStore();

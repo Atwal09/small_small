@@ -48,42 +48,44 @@ function ensureJsonAdminCollections(store) {
 async function ensureDefaultSuperAdmin() {
   const store = getStore();
   await store.init();
-  const email = (process.env.ADMIN_DEFAULT_EMAIL || 'Mexico').trim().toLowerCase();
-  const password = process.env.ADMIN_DEFAULT_PASSWORD || 'Pablo@es$oB@R';
   const admins = await listAdminUsers();
-  if (admins.length === 0) {
+  if (admins.length > 0) return;
+
+  const envEmail = (process.env.ADMIN_DEFAULT_EMAIL || '').trim().toLowerCase();
+  const envPassword = process.env.ADMIN_DEFAULT_PASSWORD || '';
+  if (envEmail && envPassword) {
     await createAdminUser({
       id: 'adm_super_1',
-      email,
-      name: 'Mexico',
+      email: envEmail,
+      name: process.env.ADMIN_DEFAULT_NAME || 'Super Admin',
       role: 'super_admin',
-      passwordHash: hashPassword(password),
+      passwordHash: hashPassword(envPassword),
       mfaEnabled: false,
       mfaSecret: null,
+      lastTotpStep: null,
       status: 'active',
       createdAt: Date.now(),
     });
     return;
   }
 
-  // Ensure the primary super admin matches the configured username/password if still on legacy placeholder
-  const primary = admins.find((a) => a.id === 'adm_super_1');
-  if (primary && primary.email === 'admin@affordating.app' && !process.env.ADMIN_DEFAULT_EMAIL) {
-    await updateAdminUser(primary.id, {
-      name: 'Mexico',
-      passwordHash: hashPassword(password),
+  if (process.env.NODE_ENV !== 'production') {
+    const devPassword = crypto.randomBytes(12).toString('base64url');
+    console.warn(
+      `[AdminBootstrap] Seeded temporary dev super_admin "admin@affordating.local" with one-time password: ${devPassword} (set ADMIN_DEFAULT_EMAIL & ADMIN_DEFAULT_PASSWORD to override).`,
+    );
+    await createAdminUser({
+      id: 'adm_super_1',
+      email: 'admin@affordating.local',
+      name: 'Super Admin',
+      role: 'super_admin',
+      passwordHash: hashPassword(devPassword),
+      mfaEnabled: false,
+      mfaSecret: null,
+      lastTotpStep: null,
+      status: 'active',
+      createdAt: Date.now(),
     });
-    if (isUsingPostgres()) {
-      await store.getPool().query('UPDATE admin_users SET email = $2 WHERE id = $1', [
-        primary.id,
-        email,
-      ]);
-    } else {
-      const db = ensureJsonAdminCollections(store);
-      const target = db.adminUsers.find((a) => a.id === primary.id);
-      if (target) target.email = email;
-      store._save();
-    }
   }
 }
 
@@ -169,7 +171,7 @@ async function updateAdminUser(id, patch) {
     if (!current) return null;
     const next = { ...current, ...patch };
     await store.getPool().query(
-      `UPDATE admin_users SET name=$2, role=$3, password_hash=$4, mfa_enabled=$5, mfa_secret=$6, status=$7, last_login_at=$8
+      `UPDATE admin_users SET name=$2, role=$3, password_hash=$4, mfa_enabled=$5, mfa_secret=$6, status=$7, last_login_at=$8, last_totp_step=$9
        WHERE id=$1`,
       [
         id,
@@ -180,6 +182,7 @@ async function updateAdminUser(id, patch) {
         next.mfaSecret || null,
         next.status || 'active',
         next.lastLoginAt || null,
+        next.lastTotpStep ?? null,
       ],
     );
     return next;
@@ -720,6 +723,7 @@ function mapAdminRow(r) {
     passwordHash: r.password_hash,
     mfaEnabled: Boolean(r.mfa_enabled),
     mfaSecret: r.mfa_secret || null,
+    lastTotpStep: r.last_totp_step !== null && r.last_totp_step !== undefined ? Number(r.last_totp_step) : null,
     status: r.status || 'active',
     lastLoginAt: r.last_login_at ? Number(r.last_login_at) : null,
     createdAt: Number(r.created_at),

@@ -4,6 +4,7 @@ import {
   Alert,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -30,9 +31,12 @@ import {
   SelectedLocation,
 } from '../../components/LocationPickerModal';
 import { VerifiedBadge } from '../../components/VerifiedBadge';
+import { NotificationBellButton } from '../../components/NotificationBellButton';
+import { NON_BINARY_SUB_IDENTITIES } from '../../services/mockData';
+import { ApiError } from '../../services/api';
 import { secureStorage } from '../../services/secureStorage';
 import { useApp } from '../../store/AppContext';
-import { GenderPreference, IntentOption, UserProfile } from '../../types/models';
+import { DiscoveryFilters, GenderPreference, IntentOption, UserProfile } from '../../types/models';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 import { useResponsive } from '../../utils/responsive';
 
@@ -44,6 +48,8 @@ export default function DiscoverScreen() {
     currentUser,
     discoverProfiles,
     canRewind,
+    freeRewindsRemaining,
+    safetySettings,
     discoveryFilters,
     lastMatchBanner,
     refreshAll,
@@ -59,9 +65,72 @@ export default function DiscoverScreen() {
 
   const { discoverCardHeight, isTablet, formMaxWidth } = useResponsive();
   const [filtersVisible, setFiltersVisible] = useState(false);
+  const [draftFilters, setDraftFilters] = useState<DiscoveryFilters>(discoveryFilters);
+  const [savingFilters, setSavingFilters] = useState(false);
   const [locationVisible, setLocationVisible] = useState(false);
   const [tutorialVisible, setTutorialVisible] = useState(false);
   const deckRef = useRef<DiscoverSwipeDeckHandle>(null);
+
+  const openFiltersModal = () => {
+    setDraftFilters(discoveryFilters);
+    setFiltersVisible(true);
+  };
+
+  const toggleDraftSubIdentity = (identity: string) => {
+    setDraftFilters((prev) => {
+      const current = prev.showMeIdentities || [];
+      const next = current.includes(identity)
+        ? current.filter((i) => i !== identity)
+        : [...current, identity];
+      return { ...prev, showMeIdentities: next };
+    });
+  };
+
+  const handleApplyAndSaveFilters = async () => {
+    setSavingFilters(true);
+    try {
+      updateDiscoveryFilters(draftFilters);
+      await updateSafetySettings({
+        genderPreference: draftFilters.genderPreference || 'Everyone',
+        showMeIdentities:
+          draftFilters.genderPreference === 'Non-binary'
+            ? draftFilters.showMeIdentities || []
+            : [],
+        intentPreference: draftFilters.intent,
+      });
+      setFiltersVisible(false);
+      await refreshAll();
+    } catch (err) {
+      Alert.alert(
+        'Filter Error',
+        err instanceof Error ? err.message : 'Unable to save filters.',
+      );
+    } finally {
+      setSavingFilters(false);
+    }
+  };
+
+  const handleRewindPress = async () => {
+    if (freeRewindsRemaining <= 0 && safetySettings.subscriptionTier !== 'plus') {
+      router.push('/upgrade');
+      return;
+    }
+    try {
+      await rewindLastPass();
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        (err.code === 'FREE_REWIND_LIMIT_REACHED' || err.status === 402)
+      ) {
+        router.push('/upgrade');
+        return;
+      }
+      Alert.alert(
+        'Rewind',
+        err instanceof Error ? err.message : 'Unable to rewind skipped profile.',
+      );
+    }
+  };
 
   const handleSelectLocation = async (loc: SelectedLocation) => {
     try {
@@ -128,31 +197,41 @@ export default function DiscoverScreen() {
       <View style={styles.topBar}>
         <BrandLogo size="sm" wordmarkSize={19} />
 
+        <View style={styles.topActions}>
+          <IconCircleButton
+            icon={<Ionicons name="help-circle-outline" size={20} color={Colors.textSecondary} />}
+            onPress={() => setTutorialVisible(true)}
+            accessibilityLabel="Gesture guide"
+            size={36}
+          />
+          <IconCircleButton
+            icon={<Ionicons name="options-outline" size={20} color={Colors.textPrimary} />}
+            onPress={openFiltersModal}
+            accessibilityLabel="Discovery filters"
+            size={36}
+          />
+          <NotificationBellButton />
+        </View>
+      </View>
+
+      <View style={styles.metaBarWrap}>
         <Pressable
           onPress={() => setLocationVisible(true)}
           style={styles.locationPill}
         >
           <Ionicons name="location" size={13} color={Colors.primary} />
           <Text style={styles.locationText} numberOfLines={1}>
-            {currentUser.city} · {discoveryFilters.maxDistanceKm} km
+            {currentUser.city || 'Set city'} · {discoveryFilters.maxDistanceKm} km
           </Text>
           <Ionicons name="chevron-down" size={12} color={Colors.textSecondary} />
         </Pressable>
 
-        <View style={styles.topActions}>
-          <IconCircleButton
-            icon={<Ionicons name="help-circle-outline" size={20} color={Colors.textSecondary} />}
-            onPress={() => setTutorialVisible(true)}
-            accessibilityLabel="Gesture guide"
-            size={38}
-          />
-          <IconCircleButton
-            icon={<Ionicons name="options-outline" size={20} color={Colors.textPrimary} />}
-            onPress={() => setFiltersVisible(true)}
-            accessibilityLabel="Discovery filters"
-            size={38}
-          />
-        </View>
+        <Pressable onPress={openFiltersModal} style={styles.filterSummaryPill}>
+          <Ionicons name="funnel-outline" size={12} color={Colors.primary} />
+          <Text style={styles.filterSummaryText} numberOfLines={1}>
+            {discoveryFilters.genderPreference || 'Everyone'} · {discoveryFilters.ageMin}–{discoveryFilters.ageMax}
+          </Text>
+        </Pressable>
       </View>
 
       {!backendReachable && (
@@ -192,7 +271,7 @@ export default function DiscoverScreen() {
             <View style={styles.actionsRow}>
               <IconCircleButton
                 icon={<Ionicons name="refresh" size={22} color={Colors.textSecondary} />}
-                onPress={() => handleAction(rewindLastPass)}
+                onPress={() => void handleRewindPress()}
                 disabled={!canRewind}
                 accessibilityLabel="Rewind last pass"
                 size={48}
@@ -239,7 +318,7 @@ export default function DiscoverScreen() {
             <View style={styles.emptyActions}>
               <PrimaryButton
                 title="Adjust Filters"
-                onPress={() => setFiltersVisible(true)}
+                onPress={openFiltersModal}
                 compact
               />
               <SecondaryButton
@@ -271,101 +350,131 @@ export default function DiscoverScreen() {
               </Pressable>
             </View>
 
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={styles.filterLabel}>Maximum distance</Text>
-              <Text style={[styles.filterLabel, { color: Colors.primary }]}>
-                {discoveryFilters.maxDistanceKm} km
-              </Text>
-            </View>
-            <DistanceSlider
-              value={discoveryFilters.maxDistanceKm}
-              min={1}
-              max={200}
-              onChange={(km) => updateDiscoveryFilters({ maxDistanceKm: km })}
-            />
-
-            <Text style={[styles.filterLabel, { marginTop: Spacing.md }]}>
-              Show me
-            </Text>
-            <View style={styles.chipsRow}>
-              {(
-                [
-                  { label: 'Female', value: 'Women' },
-                  { label: 'Male', value: 'Men' },
-                  { label: 'Non-binary', value: 'Non-binary' },
-                  { label: 'Everyone', value: 'Everyone' },
-                ] as { label: string; value: GenderPreference }[]
-              ).map((opt) => (
-                <SelectableChip
-                  key={opt.value}
-                  label={opt.label}
-                  selected={
-                    (discoveryFilters.genderPreference || 'Everyone') === opt.value
-                  }
-                  onPress={() => {
-                    updateDiscoveryFilters({ genderPreference: opt.value });
-                    void updateSafetySettings({ genderPreference: opt.value });
-                  }}
-                />
-              ))}
-            </View>
-
-            <Text style={[styles.filterLabel, { marginTop: Spacing.md }]}>
-              Age range ({discoveryFilters.ageMin} – {discoveryFilters.ageMax})
-            </Text>
-            <View style={styles.chipsRow}>
-              {[
-                { label: '18–25', min: 18, max: 25 },
-                { label: '21–32', min: 21, max: 32 },
-                { label: '25–40', min: 25, max: 40 },
-                { label: '18–65', min: 18, max: 65 },
-              ].map((range) => (
-                <SelectableChip
-                  key={range.label}
-                  label={range.label}
-                  selected={
-                    discoveryFilters.ageMin === range.min &&
-                    discoveryFilters.ageMax === range.max
-                  }
-                  onPress={() =>
-                    updateDiscoveryFilters({ ageMin: range.min, ageMax: range.max })
-                  }
-                />
-              ))}
-            </View>
-
-            <Text style={[styles.filterLabel, { marginTop: Spacing.md }]}>
-              Looking for
-            </Text>
-            <View style={styles.chipsRow}>
-              {(['All', 'Dating', 'New friends', 'Activity buddies'] as (
-                | IntentOption
-                | 'All'
-              )[]).map((intent) => (
-                <SelectableChip
-                  key={intent}
-                  label={intent}
-                  selected={discoveryFilters.intent === intent}
-                  onPress={() => {
-                    updateDiscoveryFilters({ intent });
-                    void updateSafetySettings({ intentPreference: intent });
-                  }}
-                />
-              ))}
-            </View>
-
-            <View style={styles.switchRow}>
-              <Text style={styles.filterLabel}>Verified profiles only</Text>
-              <Switch
-                value={discoveryFilters.verifiedOnly}
-                onValueChange={(v) => updateDiscoveryFilters({ verifiedOnly: v })}
-                trackColor={{ true: Colors.primary, false: Colors.border }}
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 460 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={styles.filterLabel}>Maximum distance</Text>
+                <Text style={[styles.filterLabel, { color: Colors.primary }]}>
+                  {draftFilters.maxDistanceKm} km
+                </Text>
+              </View>
+              <DistanceSlider
+                value={draftFilters.maxDistanceKm}
+                min={1}
+                max={200}
+                onChange={(km) =>
+                  setDraftFilters((prev) => ({ ...prev, maxDistanceKm: km }))
+                }
               />
-            </View>
+
+              <Text style={[styles.filterLabel, { marginTop: Spacing.md }]}>
+                Show me
+              </Text>
+              <View style={styles.chipsRow}>
+                {(
+                  [
+                    { label: 'Female', value: 'Women' },
+                    { label: 'Male', value: 'Men' },
+                    { label: 'Non-binary', value: 'Non-binary' },
+                    { label: 'Everyone', value: 'Everyone' },
+                  ] as { label: string; value: GenderPreference }[]
+                ).map((opt) => (
+                  <SelectableChip
+                    key={opt.value}
+                    label={opt.label}
+                    selected={
+                      (draftFilters.genderPreference || 'Everyone') === opt.value
+                    }
+                    onPress={() =>
+                      setDraftFilters((prev) => ({
+                        ...prev,
+                        genderPreference: opt.value,
+                      }))
+                    }
+                  />
+                ))}
+              </View>
+
+              {draftFilters.genderPreference === 'Non-binary' ? (
+                <View style={styles.subGenderBox}>
+                  <Text style={styles.subGenderHeading}>
+                    Non-binary identities to show:
+                  </Text>
+                  <View style={styles.chipsRow}>
+                    {NON_BINARY_SUB_IDENTITIES.map((ident) => (
+                      <SelectableChip
+                        key={ident}
+                        label={ident}
+                        selected={(draftFilters.showMeIdentities || []).includes(ident)}
+                        onPress={() => toggleDraftSubIdentity(ident)}
+                      />
+                    ))}
+                  </View>
+                </View>
+              ) : null}
+
+              <Text style={[styles.filterLabel, { marginTop: Spacing.md }]}>
+                Age range ({draftFilters.ageMin} – {draftFilters.ageMax})
+              </Text>
+              <View style={styles.chipsRow}>
+                {[
+                  { label: '18–25', min: 18, max: 25 },
+                  { label: '21–32', min: 21, max: 32 },
+                  { label: '25–40', min: 25, max: 40 },
+                  { label: '18–65', min: 18, max: 65 },
+                ].map((range) => (
+                  <SelectableChip
+                    key={range.label}
+                    label={range.label}
+                    selected={
+                      draftFilters.ageMin === range.min &&
+                      draftFilters.ageMax === range.max
+                    }
+                    onPress={() =>
+                      setDraftFilters((prev) => ({
+                        ...prev,
+                        ageMin: range.min,
+                        ageMax: range.max,
+                      }))
+                    }
+                  />
+                ))}
+              </View>
+
+              <Text style={[styles.filterLabel, { marginTop: Spacing.md }]}>
+                Looking for
+              </Text>
+              <View style={styles.chipsRow}>
+                {(['All', 'Dating', 'New friends', 'Activity buddies'] as (
+                  | IntentOption
+                  | 'All'
+                )[]).map((intent) => (
+                  <SelectableChip
+                    key={intent}
+                    label={intent}
+                    selected={draftFilters.intent === intent}
+                    onPress={() => setDraftFilters((prev) => ({ ...prev, intent }))}
+                  />
+                ))}
+              </View>
+
+              <View style={styles.switchRow}>
+                <Text style={styles.filterLabel}>Verified profiles only</Text>
+                <Switch
+                  value={draftFilters.verifiedOnly}
+                  onValueChange={(v) =>
+                    setDraftFilters((prev) => ({ ...prev, verifiedOnly: v }))
+                  }
+                  thumbColor="#FFFFFF"
+                  ios_backgroundColor={Colors.border}
+                  trackColor={{ true: Colors.primary, false: '#D1D5DB' }}
+                />
+              </View>
+            </ScrollView>
 
             <PrimaryButton
               title="Apply Filters"
-              onPress={() => setFiltersVisible(false)}
+              onPress={() => void handleApplyAndSaveFilters()}
+              loading={savingFilters}
               style={{ marginTop: Spacing.md }}
             />
           </Pressable>
@@ -431,13 +540,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: Spacing.sm,
+    paddingTop: Spacing.xs,
+    paddingBottom: 6,
     gap: Spacing.xs,
   },
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  metaBarWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: Spacing.xs,
+    marginBottom: Spacing.xs,
   },
   locationPill: {
     flexDirection: 'row',
@@ -449,7 +566,34 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.sm,
     paddingVertical: 6,
     borderRadius: Radii.pill,
-    maxWidth: 180,
+    maxWidth: '62%',
+  },
+  filterSummaryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Colors.surfaceTinted,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    maxWidth: '58%',
+  },
+  filterSummaryText: {
+    ...Typography.captionBold,
+    color: Colors.primary,
+  },
+  subGenderBox: {
+    marginTop: Spacing.sm,
+    backgroundColor: Colors.surfaceTinted,
+    borderRadius: Radii.md,
+    padding: Spacing.sm,
+  },
+  subGenderHeading: {
+    ...Typography.captionBold,
+    color: Colors.textSecondary,
+    marginBottom: Spacing.xs,
   },
   locationText: {
     ...Typography.captionBold,

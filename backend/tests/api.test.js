@@ -5,9 +5,13 @@ const os = require('node:os');
 const path = require('node:path');
 let createClientSocket;
 try {
-  ({ io: createClientSocket } = require('../../node_modules/socket.io-client'));
+  ({ io: createClientSocket } = require('socket.io-client'));
 } catch {
-  ({ io: createClientSocket } = require('../../small_small/node_modules/socket.io-client'));
+  try {
+    ({ io: createClientSocket } = require('../../frontend/node_modules/socket.io-client'));
+  } catch {
+    ({ io: createClientSocket } = require('../../node_modules/socket.io-client'));
+  }
 }
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'affordating-test-'));
@@ -106,21 +110,55 @@ test('OTP registration, onboarding validation, and selfie verification', async (
   assert.equal(goodStep.status, 200);
   assert.equal(goodStep.data.user.firstName, 'Riya');
 
-  const verifyBad = await api('/api/profile/verify', {
-    method: 'POST',
-    token,
-    body: { livenessChecks: ['center', 'blink'] },
-  });
-  assert.equal(verifyBad.status, 400);
-
-  const verifySelfie = await api('/api/profile/verify', {
+  const verifyLegacyBlocked = await api('/api/profile/verify', {
     method: 'POST',
     token,
     body: { livenessChecks: ['center', 'blink', 'left', 'right'] },
   });
-  assert.equal(verifySelfie.status, 200);
-  assert.equal(verifySelfie.data.verified, true);
-  assert.equal(verifySelfie.data.livenessSummary.ageConfirmed18Plus, true);
+  assert.equal(verifyLegacyBlocked.status, 410);
+
+  // Full nonce-bound verification session flow
+  const sessionRes = await api('/api/verification/sessions', {
+    method: 'POST',
+    token,
+  });
+  assert.equal(sessionRes.status, 201);
+  assert.ok(sessionRes.data.nonce);
+
+  const challengeResults = sessionRes.data.challenges.map((ch) => ({
+    challengeId: ch.id,
+    type: ch.type,
+    completed: true,
+    confirmingFrames: 3,
+    durationMs: 750,
+    peakMetric: 12,
+  }));
+
+  const submitVerif = await api(`/api/verification/sessions/${sessionRes.data.verificationId}/submit`, {
+    method: 'POST',
+    token,
+    body: {
+      nonce: sessionRes.data.nonce,
+      engine: 'mediapipe',
+      consentAcceptedAt: Date.now(),
+      declaredAgeConfirmed18Plus: true,
+      faceDetectionConfidence: 0.96,
+      trackingConsistency: 0.95,
+      temporalConsistency: 0.92,
+      challengeResults,
+      padResult: {
+        padStatus: 'MODEL_UNAVAILABLE',
+        padModelLoaded: false,
+        liveConfidence: null,
+        spoofProbability: null,
+        suspiciousIndicators: [],
+      },
+    },
+  });
+  assert.equal(submitVerif.status, 200);
+  assert.equal(submitVerif.data.status, 'MANUAL_REVIEW');
+  assert.equal(submitVerif.data.onboardingStage, 'complete');
+  assert.equal(submitVerif.data.user.isVerified, false);
 });
 
 test('Enforces 7 free messages per user per non-matched conversation, then unlocks on mutual match + WebSocket push', async () => {
@@ -219,17 +257,42 @@ test('Enforces 7 free messages per user per non-matched conversation, then unloc
 test('Discover pass + rewind, hangouts create/join/approve, uploads, and block/unblock', async () => {
   await resetDbForTests();
 
-  const googleA = await api('/api/auth/google', {
+  // Test 3 log in with OTP and verify closed Google email-only bypass + fake JPEG magic-byte block
+  const otpA = await api('/api/auth/request-otp', {
+    method: 'POST',
+    body: { provider: 'email', contact: 'ananya.sharma@gmail.com' },
+  });
+  const loginA = await api('/api/auth/verify-otp', {
+    method: 'POST',
+    body: {
+      provider: 'email',
+      contact: 'ananya.sharma@gmail.com',
+      code: otpA.data.devOtp,
+      isSignIn: true,
+    },
+  });
+  const tokenAnanya = loginA.data.session.token;
+
+  const otpK = await api('/api/auth/request-otp', {
+    method: 'POST',
+    body: { provider: 'email', contact: 'kabir@affordating.app' },
+  });
+  const loginK = await api('/api/auth/verify-otp', {
+    method: 'POST',
+    body: {
+      provider: 'email',
+      contact: 'kabir@affordating.app',
+      code: otpK.data.devOtp,
+      isSignIn: true,
+    },
+  });
+  const tokenKabir = loginK.data.session.token;
+
+  const forgedGoogle = await api('/api/auth/google', {
     method: 'POST',
     body: { email: 'ananya.sharma@gmail.com', isSignIn: true },
   });
-  const tokenAnanya = googleA.data.session.token;
-
-  const googleK = await api('/api/auth/google', {
-    method: 'POST',
-    body: { email: 'kabir@affordating.app', isSignIn: true },
-  });
-  const tokenKabir = googleK.data.session.token;
+  assert.ok(forgedGoogle.status >= 400);
 
   // Pass Meera then rewind
   await api('/api/discover/pass', {
@@ -283,12 +346,26 @@ test('Discover pass + rewind, hangouts create/join/approve, uploads, and block/u
   assert.equal(approveReq.status, 200);
   assert.equal(approveReq.data.hangout.joinRequests[0].status, 'approved');
 
-  // Upload image and fetch via /uploads/:id
+  // Reject spoofed non-image bytes, then accept real JPEG magic-byte header
+  const badUpload = await api('/api/uploads', {
+    method: 'POST',
+    token: tokenAnanya,
+    body: {
+      base64: Buffer.from('not-an-image-script').toString('base64'),
+      mimeType: 'image/jpeg',
+    },
+  });
+  assert.equal(badUpload.status, 400);
+
+  const validJpegBytes = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]),
+    Buffer.alloc(48, 0xaa),
+  ]);
   const uploadRes = await api('/api/uploads', {
     method: 'POST',
     token: tokenAnanya,
     body: {
-      base64: Buffer.from('fake-jpeg-bytes').toString('base64'),
+      base64: validJpegBytes.toString('base64'),
       mimeType: 'image/jpeg',
     },
   });

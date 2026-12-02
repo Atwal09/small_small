@@ -69,7 +69,12 @@ router.post(
     const meId = req.user.id;
 
     const target = await store.getUserById(userId);
-    if (!target || (await store.isBlockedBetween(meId, userId))) {
+    if (
+      !target ||
+      target.safetySettings?.accountStatus === 'suspended' ||
+      target.safetySettings?.accountStatus === 'deactivated' ||
+      (await store.isBlockedBetween(meId, userId))
+    ) {
       return res.status(404).json({ error: 'User not found.' });
     }
 

@@ -31,6 +31,7 @@ export type FaceFramingStatus =
 export interface BiometricFrameTelemetry {
   timestampMs: number;
   modelReady: boolean;
+  engine?: 'mediapipe' | 'mlkit';
   faceCount: number;
   framingStatus: FaceFramingStatus;
   landmarkCount?: number;
@@ -74,22 +75,37 @@ export interface ChallengeExecutionResult {
   peakMetric: number;
 }
 
+export type PadStatus =
+  | 'MODEL_AVAILABLE'
+  | 'MODEL_UNAVAILABLE'
+  | 'NOT_RUN'
+  | 'INFERENCE_FAILED';
+
 export interface PadEvaluationResult {
+  padStatus: PadStatus;
   padModelLoaded: boolean;
   padModelName: string;
   padModelLicense: string;
   padCertifiedStandard: string;
-  spoofProbability: number;
-  liveConfidence: number;
-  opticalScore: number;
-  temporalDepthScore: number;
+  spoofProbability: number | null;
+  liveConfidence: number | null;
+  opticalScore: number | null;
+  temporalDepthScore: number | null;
   suspiciousIndicators: string[];
-  inferenceLatencyMs: number;
+  inferenceLatencyMs: number | null;
+}
+
+export interface VerificationEvidenceFrameCapture {
+  challengeStage: string;
+  capturedAt: number;
+  base64: string;
+  qualityScore: number;
 }
 
 export interface VerificationEvidencePayload {
   verificationId: string;
   nonce: string;
+  engine?: 'mediapipe' | 'mlkit';
   consentAcceptedAt: number;
   declaredAgeConfirmed18Plus: boolean;
   faceDetectionConfidence: number;
@@ -97,6 +113,7 @@ export interface VerificationEvidencePayload {
   temporalConsistency: number;
   challengeResults: ChallengeExecutionResult[];
   padResult: PadEvaluationResult;
+  evidenceFrames?: VerificationEvidenceFrameCapture[];
   interruptionEvents: string[];
   suspiciousIndicators: string[];
 }

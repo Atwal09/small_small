@@ -21,6 +21,7 @@ import {
   SelectableChip,
   TintedButton,
 } from '../../components/Buttons';
+import { NotificationBellButton } from '../../components/NotificationBellButton';
 import { useApp } from '../../store/AppContext';
 import { Hangout, HangoutCategory, UserProfile } from '../../types/models';
 import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
@@ -40,12 +41,16 @@ export default function ExploreScreen() {
     isSyncing,
     currentUser,
     stories,
+    archivedStories,
     hangouts,
+    archivedHangouts,
     refreshAll,
     toggleHangoutInterest,
     requestJoinHangout,
     decideHangoutRequest,
     addStory,
+    deleteStory,
+    deleteHangout,
     uploadPhoto,
     markStoryViewed,
     reportUser,
@@ -57,6 +62,7 @@ export default function ExploreScreen() {
     useState<HangoutCategory>('All plans');
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
   const [selectedHangoutId, setSelectedHangoutId] = useState<string | null>(null);
+  const [archivesVisible, setArchivesVisible] = useState(false);
 
   const activeStory =
     activeStoryIndex !== null ? stories[activeStoryIndex] ?? null : null;
@@ -91,16 +97,19 @@ export default function ExploreScreen() {
     });
     if (!res.canceled && res.assets[0]?.uri) {
       const asset = res.assets[0];
+      if (!asset.base64) {
+        Alert.alert('Upload Failed', 'Unable to read selected image. Please choose a JPG or PNG.');
+        return;
+      }
       try {
-        const hosted = asset.base64
-          ? await uploadPhoto(asset.base64, asset.mimeType ?? 'image/jpeg')
-          : asset.uri;
+        const hosted = await uploadPhoto(asset.base64, asset.mimeType ?? 'image/jpeg');
         setStoryDraftImage(hosted);
       } catch (err) {
         Alert.alert(
           'Upload Failed',
           err instanceof Error ? err.message : 'Unable to upload story image.',
         );
+        return;
       }
     }
     setStoryComposerVisible(true);
@@ -123,6 +132,42 @@ export default function ExploreScreen() {
     } finally {
       setPostingStory(false);
     }
+  };
+
+  const handleDeleteStoryQuick = (storyId: string) => {
+    Alert.alert('Delete Story', 'Remove this story immediately?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          setActiveStoryIndex(null);
+          try {
+            await deleteStory(storyId);
+          } catch (err) {
+            Alert.alert('Delete Failed', err instanceof Error ? err.message : 'Unable to delete story.');
+          }
+        },
+      },
+    ]);
+  };
+
+  const handleDeleteHangoutQuick = (hangoutId: string, title: string) => {
+    Alert.alert('Delete Hangout', `Delete "${title}" immediately?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          if (selectedHangoutId === hangoutId) setSelectedHangoutId(null);
+          try {
+            await deleteHangout(hangoutId);
+          } catch (err) {
+            Alert.alert('Delete Failed', err instanceof Error ? err.message : 'Unable to delete hangout.');
+          }
+        },
+      },
+    ]);
   };
 
   const handleJoin = async (hangoutId: string) => {
@@ -215,6 +260,15 @@ export default function ExploreScreen() {
               compact
               style={{ flex: 1 }}
             />
+            {isHost ? (
+              <Pressable
+                onPress={() => handleDeleteHangoutQuick(item.id, item.title)}
+                accessibilityLabel="Delete hangout"
+                style={styles.quickDeleteIconBtn}
+              >
+                <Ionicons name="trash-outline" size={18} color={Colors.error} />
+              </Pressable>
+            ) : null}
           </View>
         </View>
       </Pressable>
@@ -224,13 +278,27 @@ export default function ExploreScreen() {
   return (
     <ScreenContainer edges={['top']}>
       <View style={styles.headerStack}>
-        <View style={styles.headerTop}>
-          <Text style={styles.title}>Explore</Text>
-          <View style={styles.locationRow}>
-            <Ionicons name="location" size={13} color={Colors.primary} />
-            <Text style={styles.subtitle} numberOfLines={1}>
-              {currentUser.city} · {hangouts.length} plans today
-            </Text>
+        <View style={styles.headerTopRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title}>Explore</Text>
+            <View style={styles.locationRow}>
+              <Ionicons name="location" size={13} color={Colors.primary} />
+              <Text style={styles.subtitle} numberOfLines={1}>
+                {currentUser.city || 'Nearby'} · {hangouts.length} plans today
+              </Text>
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Pressable
+              onPress={() => setArchivesVisible(true)}
+              style={styles.archivePillBtn}
+            >
+              <Ionicons name="archive-outline" size={14} color={Colors.primary} />
+              <Text style={styles.archivePillText}>
+                3d ({archivedStories.length + archivedHangouts.length})
+              </Text>
+            </Pressable>
+            <NotificationBellButton />
           </View>
         </View>
 
@@ -349,6 +417,14 @@ export default function ExploreScreen() {
                 </View>
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                {activeStory && activeStory.userId === currentUser.id ? (
+                  <Pressable
+                    onPress={() => handleDeleteStoryQuick(activeStory.id)}
+                    accessibilityLabel="Delete story"
+                  >
+                    <Ionicons name="trash-outline" size={20} color="#FF7A7A" />
+                  </Pressable>
+                ) : null}
                 {activeStory && activeStory.userId !== currentUser.id ? (
                   <Pressable
                     onPress={() => {
@@ -496,7 +572,20 @@ export default function ExploreScreen() {
 
                 {selectedHangout.hostId === currentUser.id ? (
                   <View style={styles.requestsBox}>
-                    <Text style={styles.requestsHeading}>Join Requests</Text>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={styles.requestsHeading}>Join Requests</Text>
+                      <Pressable
+                        onPress={() =>
+                          handleDeleteHangoutQuick(selectedHangout.id, selectedHangout.title)
+                        }
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                      >
+                        <Ionicons name="trash-outline" size={15} color={Colors.error} />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.error }}>
+                          Delete Hangout
+                        </Text>
+                      </Pressable>
+                    </View>
                     {(selectedHangout.joinRequests || []).length === 0 ? (
                       <Text style={styles.hostMeta}>
                         No join requests yet.
@@ -622,6 +711,76 @@ export default function ExploreScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+      {/* 3-Day Archives Modal (Stories & Hangouts) */}
+      <Modal
+        visible={archivesVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setArchivesVisible(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setArchivesVisible(false)}
+        >
+          <Pressable style={styles.modalSheet} onPress={() => {}}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Your 3-Day Archives</Text>
+              <Pressable onPress={() => setArchivesVisible(false)}>
+                <Ionicons name="close" size={22} color={Colors.textPrimary} />
+              </Pressable>
+            </View>
+            <Text style={styles.hostMeta}>
+              Timed-out stories and hangouts stay archived here for 3 days before permanent deletion.
+            </Text>
+            <ScrollView style={{ maxHeight: 360, marginTop: Spacing.sm }}>
+              <Text style={[styles.requestsHeading, { marginBottom: Spacing.xs }]}>
+                Expired Stories ({archivedStories.length})
+              </Text>
+              {archivedStories.length === 0 ? (
+                <Text style={styles.hostMeta}>No archived stories right now.</Text>
+              ) : (
+                archivedStories.map((st) => (
+                  <View key={st.id} style={styles.archiveRow}>
+                    <Image source={{ uri: st.storyImageUrl }} style={styles.archiveThumb} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.requestName} numberOfLines={1}>
+                        {st.caption || 'Story'}
+                      </Text>
+                      <Text style={styles.hostMeta}>{st.timeAgoLabel} · 3-day archive</Text>
+                    </View>
+                    <Pressable onPress={() => void deleteStory(st.id)}>
+                      <Ionicons name="trash-outline" size={18} color={Colors.error} />
+                    </Pressable>
+                  </View>
+                ))
+              )}
+
+              <Text style={[styles.requestsHeading, { marginTop: Spacing.md, marginBottom: Spacing.xs }]}>
+                Ended Hangouts ({archivedHangouts.length})
+              </Text>
+              {archivedHangouts.length === 0 ? (
+                <Text style={styles.hostMeta}>No archived hangouts right now.</Text>
+              ) : (
+                archivedHangouts.map((hg) => (
+                  <View key={hg.id} style={styles.archiveRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.requestName} numberOfLines={1}>
+                        {hg.title}
+                      </Text>
+                      <Text style={styles.hostMeta}>
+                        {hg.location} · 3-day archive
+                      </Text>
+                    </View>
+                    <Pressable onPress={() => void deleteHangout(hg.id)}>
+                      <Ionicons name="trash-outline" size={18} color={Colors.error} />
+                    </Pressable>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </ScreenContainer>
   );
 }
@@ -630,6 +789,49 @@ const styles = StyleSheet.create({
   headerStack: {
     paddingVertical: Spacing.sm,
     gap: Spacing.xs,
+  },
+  headerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: Spacing.sm,
+  },
+  archivePillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Colors.surfaceTinted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+  },
+  archivePillText: {
+    ...Typography.captionBold,
+    color: Colors.primary,
+  },
+  quickDeleteIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: Colors.errorSurface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  archiveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
+  },
+  archiveThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.surfaceTinted,
   },
   headerTop: {
     flexDirection: 'column',

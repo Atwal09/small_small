@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { AppState } from 'react-native';
 import { io, Socket } from 'socket.io-client';
 import { addNotificationResponseReceivedListener } from 'expo-notifications';
 import { router } from 'expo-router';
@@ -59,17 +60,22 @@ interface AppContextValue {
   currentUser: UserProfile;
   discoverProfiles: UserProfile[];
   canRewind: boolean;
+  freeRewindsRemaining: number;
   discoveryFilters: DiscoveryFilters;
   connections: ConnectionItem[];
   conversations: Conversation[];
   stories: NearbyStory[];
+  archivedStories: NearbyStory[];
   hangouts: Hangout[];
+  archivedHangouts: Hangout[];
   blockedUsers: UserProfile[];
   blockedUserIds: string[];
   safetySettings: SafetySettings;
   lastMatchBanner: UserProfile | null;
   notifications: AppNotificationItem[];
+  unreadNotificationsCount: number;
   refreshNotifications: () => Promise<void>;
+  markNotificationsRead: () => Promise<void>;
 
   // Server config & sync
   setApiBaseUrl: (nextUrl: string) => Promise<boolean>;
@@ -180,6 +186,8 @@ interface AppContextValue {
     >,
   ) => Promise<void>;
   addStory: (imageUrl: string, caption: string) => Promise<void>;
+  deleteStory: (storyId: string) => Promise<void>;
+  deleteHangout: (hangoutId: string) => Promise<void>;
   markStoryViewed: (storyId: string) => Promise<void>;
 
   // Safety
@@ -197,6 +205,7 @@ const DEFAULT_FILTERS: DiscoveryFilters = {
   ageMax: 35,
   intent: 'All',
   genderPreference: 'Everyone',
+  showMeIdentities: [],
   verifiedOnly: false,
 };
 
@@ -228,16 +237,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUser] = useState<UserProfile>(CURRENT_USER_DEFAULT);
   const [discoverProfiles, setDiscoverProfiles] = useState<UserProfile[]>([]);
   const [canRewind, setCanRewind] = useState(false);
+  const [freeRewindsRemaining, setFreeRewindsRemaining] = useState(3);
   const [discoveryFilters, setDiscoveryFilters] =
     useState<DiscoveryFilters>(DEFAULT_FILTERS);
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [stories, setStories] = useState<NearbyStory[]>([]);
+  const [archivedStories, setArchivedStories] = useState<NearbyStory[]>([]);
   const [hangouts, setHangouts] = useState<Hangout[]>([]);
+  const [archivedHangouts, setArchivedHangouts] = useState<Hangout[]>([]);
   const [blockedUsers, setBlockedUsers] = useState<UserProfile[]>([]);
   const [safetySettings, setSafetySettings] = useState<SafetySettings>(DEFAULT_SAFETY);
   const [lastMatchBanner, setLastMatchBanner] = useState<UserProfile | null>(null);
   const [notifications, setNotifications] = useState<AppNotificationItem[]>([]);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [typingConversationIds, setTypingConversationIds] = useState<string[]>([]);
 
   const socketRef = useRef<Socket | null>(null);
@@ -291,6 +304,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           !filtersHydratedRef.current && meRes.safetySettings?.genderPreference
             ? meRes.safetySettings.genderPreference
             : filters.genderPreference || meRes.safetySettings?.genderPreference || 'Everyone';
+        const resolvedIdentities =
+          !filtersHydratedRef.current && Array.isArray(meRes.safetySettings?.showMeIdentities)
+            ? meRes.safetySettings.showMeIdentities
+            : filters.showMeIdentities || [];
         const resolvedIntent =
           !filtersHydratedRef.current
             ? meRes.safetySettings?.intentPreference ||
@@ -300,6 +317,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const effectiveFilters: DiscoveryFilters = {
           ...filters,
           genderPreference: resolvedGenderPref,
+          showMeIdentities: resolvedIdentities,
           intent: resolvedIntent,
         };
         if (!filtersHydratedRef.current) {
@@ -336,12 +354,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         setDiscoverProfiles(discoverRes.profiles);
         setCanRewind(discoverRes.canRewind);
+        if (typeof discoverRes.freeRewindsRemaining === 'number') {
+          setFreeRewindsRemaining(discoverRes.freeRewindsRemaining);
+        }
         setConnections([...connRes.likesReceived, ...connRes.matches]);
         setConversations(convRes.conversations);
         setStories(storiesRes.stories);
+        setArchivedStories(storiesRes.archivedStories || []);
         setHangouts(hangoutsRes.hangouts);
+        setArchivedHangouts(hangoutsRes.archivedHangouts || []);
         setBlockedUsers(blockedRes.blocked);
         setNotifications(notifRes.notifications);
+        const computedUnread =
+          typeof (notifRes as { unreadCount?: number }).unreadCount === 'number'
+            ? (notifRes as { unreadCount: number }).unreadCount
+            : notifRes.notifications.filter((n) => n.unread).length;
+        setUnreadNotificationsCount(computedUnread);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           await persistSession(null);
@@ -479,7 +507,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             .then((r) => setConnections([...r.likesReceived, ...r.matches])),
           api
             .getNotifications(session.token)
-            .then((r) => setNotifications(r.notifications)),
+            .then((r) => {
+              setNotifications(r.notifications);
+              setUnreadNotificationsCount(
+                typeof r.unreadCount === 'number'
+                  ? r.unreadCount
+                  : r.notifications.filter((n) => n.unread).length,
+              );
+            }),
         ]).catch(() => {});
       }
       hasConnectedOnce = true;
@@ -512,7 +547,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         api
           .getNotifications(session.token)
-          .then((r) => setNotifications(r.notifications))
+          .then((r) => {
+              setNotifications(r.notifications);
+              setUnreadNotificationsCount(
+                typeof r.unreadCount === 'number'
+                  ? r.unreadCount
+                  : r.notifications.filter((n) => n.unread).length,
+              );
+            })
           .catch(() => {});
       },
     );
@@ -530,7 +572,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         .catch(() => {});
       api
         .getNotifications(session.token)
-        .then((r) => setNotifications(r.notifications))
+        .then((r) => {
+              setNotifications(r.notifications);
+              setUnreadNotificationsCount(
+                typeof r.unreadCount === 'number'
+                  ? r.unreadCount
+                  : r.notifications.filter((n) => n.unread).length,
+              );
+            })
         .catch(() => {});
     });
 
@@ -564,7 +613,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           .catch(() => {});
         api
           .getNotifications(session.token)
-          .then((r) => setNotifications(r.notifications))
+          .then((r) => {
+              setNotifications(r.notifications);
+              setUnreadNotificationsCount(
+                typeof r.unreadCount === 'number'
+                  ? r.unreadCount
+                  : r.notifications.filter((n) => n.unread).length,
+              );
+            })
           .catch(() => {});
       },
     );
@@ -598,14 +654,110 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       api
         .getNotifications(session.token)
-        .then((r) => setNotifications(r.notifications))
+        .then((r) => {
+              setNotifications(r.notifications);
+              setUnreadNotificationsCount(
+                typeof r.unreadCount === 'number'
+                  ? r.unreadCount
+                  : r.notifications.filter((n) => n.unread).length,
+              );
+            })
         .catch(() => {});
     });
 
     socket.on('hangout:created', () => {
       api
         .getHangouts(session.token)
-        .then((res) => setHangouts(res.hangouts))
+        .then((res) => {
+          setHangouts(res.hangouts);
+          setArchivedHangouts(res.archivedHangouts || []);
+        })
+        .catch(() => {});
+    });
+
+    socket.on('hangout:deleted', (payload: { hangoutId?: string }) => {
+      const hid = payload?.hangoutId;
+      if (hid) {
+        setHangouts((prev) => prev.filter((h) => h.id !== hid));
+        setArchivedHangouts((prev) => prev.filter((h) => h.id !== hid));
+      }
+    });
+
+    socket.on('hangout:expired', (payload: { hangoutId?: string; title?: string }) => {
+      if (payload?.hangoutId) {
+        setHangouts((prev) => prev.filter((h) => h.id !== payload.hangoutId));
+      }
+      api
+        .getHangouts(session.token)
+        .then((res) => {
+          setHangouts(res.hangouts);
+          setArchivedHangouts(res.archivedHangouts || []);
+        })
+        .catch(() => {});
+      void showLocalNotification({
+        title: 'Hangout Ended',
+        body: payload?.title
+          ? `"${payload.title}" timed out and moved to 3-day archives.`
+          : 'Your hangout timed out and moved to 3-day archives.',
+        data: { type: 'hangout_expired' },
+      });
+      api
+        .getNotifications(session.token)
+        .then((r) => {
+          setNotifications(r.notifications);
+          setUnreadNotificationsCount(
+            typeof r.unreadCount === 'number'
+              ? r.unreadCount
+              : r.notifications.filter((n) => n.unread).length,
+          );
+        })
+        .catch(() => {});
+    });
+
+    socket.on('story:created', () => {
+      api
+        .getStories(session.token)
+        .then((res) => {
+          setStories(res.stories);
+          setArchivedStories(res.archivedStories || []);
+        })
+        .catch(() => {});
+    });
+
+    socket.on('story:deleted', (payload: { storyId?: string }) => {
+      const sid = payload?.storyId;
+      if (sid) {
+        setStories((prev) => prev.filter((s) => s.id !== sid));
+        setArchivedStories((prev) => prev.filter((s) => s.id !== sid));
+      }
+    });
+
+    socket.on('story:expired', (payload: { storyId?: string; caption?: string }) => {
+      if (payload?.storyId) {
+        setStories((prev) => prev.filter((s) => s.id !== payload.storyId));
+      }
+      api
+        .getStories(session.token)
+        .then((res) => {
+          setStories(res.stories);
+          setArchivedStories(res.archivedStories || []);
+        })
+        .catch(() => {});
+      void showLocalNotification({
+        title: 'Story Archived',
+        body: 'Your story timed out and is saved in your 3-day archives.',
+        data: { type: 'story_expired' },
+      });
+      api
+        .getNotifications(session.token)
+        .then((r) => {
+          setNotifications(r.notifications);
+          setUnreadNotificationsCount(
+            typeof r.unreadCount === 'number'
+              ? r.unreadCount
+              : r.notifications.filter((n) => n.unread).length,
+          );
+        })
         .catch(() => {});
     });
 
@@ -640,7 +792,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setTypingConversationIds((prev) => prev.filter((id) => id !== cid));
     });
 
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && sessionRef.current) {
+        const tok = sessionRef.current.token;
+        Promise.all([
+          api.getConversations(tok).then((r) => setConversations(r.conversations)),
+          api.getStories(tok).then((r) => {
+            setStories(r.stories);
+            setArchivedStories(r.archivedStories || []);
+          }),
+          api.getHangouts(tok).then((r) => {
+            setHangouts(r.hangouts);
+            setArchivedHangouts(r.archivedHangouts || []);
+          }),
+          api.getNotifications(tok).then((r) => {
+            setNotifications(r.notifications);
+            setUnreadNotificationsCount(
+              typeof r.unreadCount === 'number'
+                ? r.unreadCount
+                : r.notifications.filter((n) => n.unread).length,
+            );
+          }),
+        ]).catch(() => {});
+      }
+    });
+
     return () => {
+      appSub.remove();
       socket.disconnect();
       socketRef.current = null;
     };
@@ -679,8 +857,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.getNotifications(sessionRef.current.token);
       setNotifications(res.notifications);
+      const count =
+        typeof res.unreadCount === 'number'
+          ? res.unreadCount
+          : res.notifications.filter((n) => n.unread).length;
+      setUnreadNotificationsCount(count);
     } catch {
       // Keep existing notifications on transient error
+    }
+  }, []);
+
+  const markNotificationsRead = useCallback(async () => {
+    setUnreadNotificationsCount(0);
+    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
+    if (!sessionRef.current) return;
+    try {
+      await api.markNotificationsRead(sessionRef.current.token);
+    } catch {
+      // Keep local read state responsive
     }
   }, []);
 
@@ -808,19 +1002,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return res.url;
   };
 
+  const resetSessionState = useCallback(() => {
+    filtersHydratedRef.current = false;
+    shownMatchIdsRef.current.clear();
+    setDiscoveryFilters(DEFAULT_FILTERS);
+    setCurrentUser(CURRENT_USER_DEFAULT);
+    setSafetySettings(DEFAULT_SAFETY);
+    setDiscoverProfiles([]);
+    setCanRewind(false);
+    setFreeRewindsRemaining(3);
+    setConnections([]);
+    setConversations([]);
+    setStories([]);
+    setArchivedStories([]);
+    setHangouts([]);
+    setArchivedHangouts([]);
+    setBlockedUsers([]);
+    setNotifications([]);
+    setUnreadNotificationsCount(0);
+    setLastMatchBanner(null);
+  }, []);
+
   const logout = async () => {
     if (session) {
       await api.logout(session.token).catch(() => {});
     }
     await persistSession(null);
-    filtersHydratedRef.current = false;
-    setDiscoveryFilters(DEFAULT_FILTERS);
-    setDiscoverProfiles([]);
-    setConnections([]);
-    setConversations([]);
-    setStories([]);
-    setHangouts([]);
-    setBlockedUsers([]);
+    resetSessionState();
   };
 
   const deactivateAccount = async () => {
@@ -828,13 +1036,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await api.deactivateAccount(session.token);
     }
     await persistSession(null);
-    setCurrentUser(CURRENT_USER_DEFAULT);
-    setDiscoverProfiles([]);
-    setConnections([]);
-    setConversations([]);
-    setStories([]);
-    setHangouts([]);
-    setBlockedUsers([]);
+    resetSessionState();
   };
 
   const deleteAccount = async () => {
@@ -842,13 +1044,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await api.deleteAccount(session.token);
     }
     await persistSession(null);
-    setCurrentUser(CURRENT_USER_DEFAULT);
-    setDiscoverProfiles([]);
-    setConnections([]);
-    setConversations([]);
-    setStories([]);
-    setHangouts([]);
-    setBlockedUsers([]);
+    resetSessionState();
   };
 
   const likeProfile = async (profileId: string) => {
@@ -880,6 +1076,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!session) return;
     const res = await api.rewindPass(session.token);
     setCanRewind(res.canRewind);
+    if (typeof res.freeRewindsRemaining === 'number') {
+      setFreeRewindsRemaining(res.freeRewindsRemaining);
+    }
     const restored = res.restoredProfile;
     if (restored) {
       setDiscoverProfiles((prev) => [
@@ -1021,6 +1220,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setStories((prev) => [res.story, ...prev]);
   };
 
+  const deleteStory = async (storyId: string) => {
+    if (!session) return;
+    setStories((prev) => prev.filter((s) => s.id !== storyId));
+    setArchivedStories((prev) => prev.filter((s) => s.id !== storyId));
+    await api.deleteStory(session.token, storyId);
+  };
+
+  const deleteHangout = async (hangoutId: string) => {
+    if (!session) return;
+    setHangouts((prev) => prev.filter((h) => h.id !== hangoutId));
+    setArchivedHangouts((prev) => prev.filter((h) => h.id !== hangoutId));
+    await api.deleteHangout(session.token, hangoutId);
+  };
+
   const markStoryViewed = async (storyId: string) => {
     if (!session) return;
     setStories((prev) =>
@@ -1132,17 +1345,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         currentUser,
         discoverProfiles,
         canRewind,
+        freeRewindsRemaining,
         discoveryFilters,
         connections,
         conversations,
         stories,
+        archivedStories,
         hangouts,
+        archivedHangouts,
         blockedUsers,
         blockedUserIds,
         safetySettings,
         lastMatchBanner,
         notifications,
+        unreadNotificationsCount,
         refreshNotifications,
+        markNotificationsRead,
         typingConversationIds,
         emitTyping,
         registerPushToken,
@@ -1179,7 +1397,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         requestJoinHangout,
         decideHangoutRequest,
         createHangout,
+        deleteHangout,
         addStory,
+        deleteStory,
         markStoryViewed,
         blockUser,
         unblockUser,

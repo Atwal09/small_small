@@ -46,6 +46,12 @@ export default function UsersPage() {
     },
   });
 
+  const sanitizeCsvCell = (val: unknown) => {
+    const str = String(val ?? '');
+    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+
   const exportCsv = () => {
     if (!data?.users.length) return;
     const rows = [
@@ -62,15 +68,17 @@ export default function UsersPage() {
           u.isVerified,
           u.accountStatus,
         ]
-          .map((x) => `"${String(x).replace(/"/g, '""')}"`)
+          .map(sanitizeCsvCell)
           .join(','),
       ),
     ].join('\n');
     const blob = new Blob([rows], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = 'affordating-users.csv';
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

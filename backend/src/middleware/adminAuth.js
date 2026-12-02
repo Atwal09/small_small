@@ -4,7 +4,11 @@ const { getAdminById } = require('../stores/adminStore');
 const ADMIN_JWT_TTL_MS = 15 * 60 * 1000;
 
 function getAdminSecret() {
-  return process.env.ADMIN_JWT_SECRET || `${process.env.JWT_SECRET || 'affordating-dev-secret'}:admin`;
+  const configured = process.env.ADMIN_JWT_SECRET;
+  if (process.env.NODE_ENV === 'production' && (!configured || configured.length < 16)) {
+    throw new Error('FATAL: ADMIN_JWT_SECRET must be set (>= 16 chars) in production.');
+  }
+  return configured || `${process.env.JWT_SECRET || 'affordating-dev-secret'}:admin`;
 }
 
 function base64UrlEncode(input) {
@@ -85,14 +89,18 @@ function generateTotpSecret() {
   return secret;
 }
 
-function verifyTotpCode(secret, code) {
+function verifyTotpCode(secret, code, lastUsedStep = null) {
   const clean = String(code || '').trim();
-  if (!/^\d{6}$/.test(clean)) return false;
+  if (!/^\d{6}$/.test(clean)) return { valid: false, step: null };
   const key = base32ToBuffer(secret);
   const counter = Math.floor(Date.now() / 30000);
   for (let offset = -1; offset <= 1; offset++) {
+    const step = counter + offset;
+    if (lastUsedStep !== null && step <= Number(lastUsedStep)) {
+      continue;
+    }
     const buf = Buffer.alloc(8);
-    buf.writeBigUInt64BE(BigInt(counter + offset));
+    buf.writeBigUInt64BE(BigInt(step));
     const hmac = crypto.createHmac('sha1', key).update(buf).digest();
     const pos = hmac[hmac.length - 1] & 0xf;
     const num =
@@ -101,9 +109,9 @@ function verifyTotpCode(secret, code) {
       ((hmac[pos + 2] & 0xff) << 8) |
       (hmac[pos + 3] & 0xff);
     const otp = String(num % 1000000).padStart(6, '0');
-    if (otp === clean) return true;
+    if (safeCompare(otp, clean)) return { valid: true, step };
   }
-  return false;
+  return { valid: false, step: null };
 }
 
 function safeCompare(a, b) {
@@ -116,7 +124,11 @@ function safeCompare(a, b) {
 async function authenticateAdmin(req, res, next) {
   const adminKey = req.get('x-admin-key') || '';
   const configuredKey = process.env.ADMIN_API_KEY || '';
-  if (configuredKey && safeCompare(adminKey, configuredKey)) {
+  if (
+    process.env.ALLOW_STATIC_ADMIN_KEY === 'true' &&
+    configuredKey &&
+    safeCompare(adminKey, configuredKey)
+  ) {
     req.adminActor = {
       id: 'adm_api_key',
       name: 'API Key Super Admin',

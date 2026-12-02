@@ -28,6 +28,8 @@ const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const SWIPE_X_THRESHOLD = Math.min(115, SCREEN_WIDTH * 0.28);
 const SWIPE_UP_THRESHOLD = 85;
 
+type GestureMode = 'none' | 'like' | 'pass' | 'up';
+
 export interface DiscoverSwipeDeckHandle {
   triggerLike: () => void;
   triggerPass: () => void;
@@ -53,21 +55,17 @@ export const DiscoverSwipeDeck = forwardRef<
   const nextProfile = profiles[1];
 
   const [photoIndex, setPhotoIndex] = useState(0);
-  const [flyOverlayText, setFlyOverlayText] = useState<string | null>(null);
+  const [gestureMode, setGestureMode] = useState<GestureMode>('none');
+  const gestureModeRef = useRef<GestureMode>('none');
 
   const [pan] = useState(() => new Animated.ValueXY());
   const [pressScale] = useState(() => new Animated.Value(1));
-  const [jiggleRot] = useState(() => new Animated.Value(0));
-  const [heartBurstScale] = useState(() => new Animated.Value(0));
-  const [heartBurstOpacity] = useState(() => new Animated.Value(0));
-  const [floatHeartY] = useState(() => new Animated.Value(0));
-  const [floatHeartOpacity] = useState(() => new Animated.Value(0));
+  const [heartPopScale] = useState(() => new Animated.Value(0.6));
+  const [heartPopOpacity] = useState(() => new Animated.Value(0));
 
   const isAnimatingOutRef = useRef(false);
   const lastTapRef = useRef(0);
   const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdLoopRef = useRef<Animated.CompositeAnimation | null>(null);
 
   const activeProfileRef = useRef(activeProfile);
   const onLikeRef = useRef(onLike);
@@ -81,195 +79,109 @@ export const DiscoverSwipeDeck = forwardRef<
     onOpenProfileRef.current = onOpenProfile;
   }, [activeProfile, onLike, onPass, onOpenProfile]);
 
+  const setExclusiveGestureMode = useCallback((next: GestureMode) => {
+    if (gestureModeRef.current !== next) {
+      gestureModeRef.current = next;
+      setGestureMode(next);
+    }
+  }, []);
+
   useEffect(() => {
     setPhotoIndex(0);
     pan.setValue({ x: 0, y: 0 });
     pressScale.setValue(1);
-    jiggleRot.setValue(0);
+    setExclusiveGestureMode('none');
     isAnimatingOutRef.current = false;
-  }, [activeProfile?.id, pan, pressScale, jiggleRot]);
+  }, [activeProfile?.id, pan, pressScale, setExclusiveGestureMode]);
 
   useEffect(() => {
     return () => {
       if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
-      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-      holdLoopRef.current?.stop();
     };
   }, []);
 
-  const stopHoldJiggle = useCallback(() => {
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-    if (holdLoopRef.current) {
-      holdLoopRef.current.stop();
-      holdLoopRef.current = null;
-    }
-    Animated.parallel([
-      Animated.spring(pressScale, {
-        toValue: 1,
-        friction: 6,
-        useNativeDriver: true,
-      }),
-      Animated.timing(jiggleRot, {
-        toValue: 0,
-        duration: 120,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [pressScale, jiggleRot]);
+  const resetPressScale = useCallback(() => {
+    Animated.spring(pressScale, {
+      toValue: 1,
+      friction: 7,
+      useNativeDriver: true,
+    }).start();
+  }, [pressScale]);
 
-  const startTouchJiggle = useCallback(() => {
-    Animated.sequence([
-      Animated.spring(pressScale, {
-        toValue: 1.022,
+  const playLikeGlow = useCallback(() => {
+    heartPopScale.setValue(0.65);
+    heartPopOpacity.setValue(1);
+    Animated.parallel([
+      Animated.spring(heartPopScale, {
+        toValue: 1.12,
         friction: 5,
-        tension: 140,
+        tension: 130,
         useNativeDriver: true,
       }),
-    ]).start();
-
-    // Immediate crisp tactile jiggle when finger touches card
-    Animated.sequence([
-      Animated.timing(jiggleRot, {
-        toValue: 1.4,
-        duration: 65,
-        useNativeDriver: true,
-      }),
-      Animated.timing(jiggleRot, {
-        toValue: -1.4,
-        duration: 75,
-        useNativeDriver: true,
-      }),
-      Animated.timing(jiggleRot, {
-        toValue: 0.7,
-        duration: 65,
-        useNativeDriver: true,
-      }),
-      Animated.timing(jiggleRot, {
+      Animated.timing(heartPopOpacity, {
         toValue: 0,
-        duration: 65,
+        duration: 240,
+        delay: 140,
         useNativeDriver: true,
       }),
     ]).start();
-
-    // If user keeps holding the card steady, gently giggle continuously
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-    holdTimerRef.current = setTimeout(() => {
-      const loop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(jiggleRot, {
-            toValue: 1.1,
-            duration: 95,
-            useNativeDriver: true,
-          }),
-          Animated.timing(jiggleRot, {
-            toValue: -1.1,
-            duration: 95,
-            useNativeDriver: true,
-          }),
-          Animated.timing(jiggleRot, {
-            toValue: 0,
-            duration: 85,
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      holdLoopRef.current = loop;
-      loop.start();
-    }, 260);
-  }, [pressScale, jiggleRot]);
-
-  const playHeartBurst = useCallback(() => {
-    heartBurstScale.setValue(0.2);
-    heartBurstOpacity.setValue(1);
-    floatHeartY.setValue(0);
-    floatHeartOpacity.setValue(1);
-
-    Animated.parallel([
-      Animated.sequence([
-        Animated.spring(heartBurstScale, {
-          toValue: 1.25,
-          friction: 4,
-          tension: 120,
-          useNativeDriver: true,
-        }),
-        Animated.timing(heartBurstOpacity, {
-          toValue: 0,
-          duration: 240,
-          delay: 120,
-          useNativeDriver: true,
-        }),
-      ]),
-      Animated.timing(floatHeartY, {
-        toValue: -90,
-        duration: 520,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(floatHeartOpacity, {
-        toValue: 0,
-        duration: 520,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [heartBurstScale, heartBurstOpacity, floatHeartY, floatHeartOpacity]);
+  }, [heartPopScale, heartPopOpacity]);
 
   const flyOutRight = useCallback(
-    (withBurst = false) => {
+    (withGlow = false) => {
       const profile = activeProfileRef.current;
       if (!profile || isAnimatingOutRef.current) return;
       isAnimatingOutRef.current = true;
-      stopHoldJiggle();
+      resetPressScale();
+      setExclusiveGestureMode('like');
 
-      setFlyOverlayText(`Liked ${profile.firstName}!`);
-      if (withBurst) {
-        playHeartBurst();
+      if (withGlow) {
+        playLikeGlow();
       }
 
       Animated.timing(pan, {
-        toValue: { x: SCREEN_WIDTH + 150, y: -35 },
-        duration: withBurst ? 360 : 250,
-        delay: withBurst ? 190 : 0,
+        toValue: { x: SCREEN_WIDTH + 140, y: -24 },
+        duration: withGlow ? 280 : 220,
+        delay: withGlow ? 110 : 0,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }).start(() => {
-        setFlyOverlayText(null);
+        setExclusiveGestureMode('none');
         isAnimatingOutRef.current = false;
         onLikeRef.current(profile.id);
       });
     },
-    [pan, stopHoldJiggle, playHeartBurst],
+    [pan, resetPressScale, playLikeGlow, setExclusiveGestureMode],
   );
 
   const flyOutLeft = useCallback(() => {
     const profile = activeProfileRef.current;
     if (!profile || isAnimatingOutRef.current) return;
     isAnimatingOutRef.current = true;
-    stopHoldJiggle();
+    resetPressScale();
+    setExclusiveGestureMode('pass');
 
-    setFlyOverlayText('Skipped');
     Animated.timing(pan, {
-      toValue: { x: -SCREEN_WIDTH - 150, y: 20 },
-      duration: 240,
+      toValue: { x: -SCREEN_WIDTH - 140, y: 16 },
+      duration: 220,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start(() => {
-      setFlyOverlayText(null);
+      setExclusiveGestureMode('none');
       isAnimatingOutRef.current = false;
       onPassRef.current(profile.id);
     });
-  }, [pan, stopHoldJiggle]);
+  }, [pan, resetPressScale, setExclusiveGestureMode]);
 
   const triggerUpExpand = useCallback(() => {
     const profile = activeProfileRef.current;
     if (!profile || isAnimatingOutRef.current) return;
-    stopHoldJiggle();
+    resetPressScale();
+    setExclusiveGestureMode('none');
 
     Animated.sequence([
       Animated.timing(pan, {
-        toValue: { x: 0, y: -36 },
+        toValue: { x: 0, y: -34 },
         duration: 130,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
@@ -281,7 +193,7 @@ export const DiscoverSwipeDeck = forwardRef<
       }),
     ]).start();
     onOpenProfileRef.current(profile);
-  }, [pan, stopHoldJiggle]);
+  }, [pan, resetPressScale, setExclusiveGestureMode]);
 
   useImperativeHandle(
     ref,
@@ -301,32 +213,45 @@ export const DiscoverSwipeDeck = forwardRef<
           !isAnimatingOutRef.current &&
           (Math.abs(gesture.dx) > 4 || Math.abs(gesture.dy) > 4),
         onPanResponderGrant: () => {
-          startTouchJiggle();
+          Animated.spring(pressScale, {
+            toValue: 1.014,
+            friction: 6,
+            tension: 130,
+            useNativeDriver: true,
+          }).start();
         },
         onPanResponderMove: (_, gesture) => {
-          if (Math.abs(gesture.dx) > 8 || Math.abs(gesture.dy) > 8) {
-            if (holdTimerRef.current) {
-              clearTimeout(holdTimerRef.current);
-              holdTimerRef.current = null;
-            }
-            if (holdLoopRef.current) {
-              holdLoopRef.current.stop();
-              holdLoopRef.current = null;
-              jiggleRot.setValue(0);
-            }
-          }
           pan.setValue({ x: gesture.dx, y: gesture.dy });
+          const absX = Math.abs(gesture.dx);
+          const absY = Math.abs(gesture.dy);
+
+          if (absX < 18 && absY < 18) {
+            setExclusiveGestureMode('none');
+            return;
+          }
+          // Determine single strictly dominant intended action
+          if (gesture.dy < -24 && absY > absX * 1.15) {
+            setExclusiveGestureMode('up');
+          } else if (gesture.dx > 18 && absX >= absY * 0.85) {
+            setExclusiveGestureMode('like');
+          } else if (gesture.dx < -18 && absX >= absY * 0.85) {
+            setExclusiveGestureMode('pass');
+          }
         },
         onPanResponderRelease: (evt, gesture) => {
-          stopHoldJiggle();
+          resetPressScale();
           const profile = activeProfileRef.current;
-          if (!profile || isAnimatingOutRef.current) return;
+          if (!profile || isAnimatingOutRef.current) {
+            setExclusiveGestureMode('none');
+            return;
+          }
 
           const absX = Math.abs(gesture.dx);
           const absY = Math.abs(gesture.dy);
 
           // Tap vs Drag
           if (absX < 8 && absY < 8) {
+            setExclusiveGestureMode('none');
             const now = Date.now();
             if (now - lastTapRef.current < 280) {
               if (singleTapTimerRef.current) {
@@ -348,91 +273,92 @@ export const DiscoverSwipeDeck = forwardRef<
                     : (idx + 1) % total,
                 );
               }
-            }, 250);
+            }, 240);
             return;
           }
 
-          // Swipe Right -> Like
-          if (gesture.dx > SWIPE_X_THRESHOLD || (gesture.vx > 0.65 && gesture.dx > 45)) {
+          const mode = gestureModeRef.current;
+
+          if (
+            mode === 'up' ||
+            (gesture.dy < -SWIPE_UP_THRESHOLD && absY > absX * 1.15)
+          ) {
+            if (gesture.dy < -SWIPE_UP_THRESHOLD) {
+              triggerUpExpand();
+              return;
+            }
+          }
+
+          if (
+            mode === 'like' &&
+            (gesture.dx > SWIPE_X_THRESHOLD || (gesture.vx > 0.65 && gesture.dx > 45))
+          ) {
             flyOutRight(false);
             return;
           }
 
-          // Swipe Left -> Skip
-          if (gesture.dx < -SWIPE_X_THRESHOLD || (gesture.vx < -0.65 && gesture.dx < -45)) {
+          if (
+            mode === 'pass' &&
+            (gesture.dx < -SWIPE_X_THRESHOLD || (gesture.vx < -0.65 && gesture.dx < -45))
+          ) {
             flyOutLeft();
             return;
           }
 
-          // Swipe Up -> Open Full Description
-          if (
-            gesture.dy < -SWIPE_UP_THRESHOLD &&
-            absY > absX * 1.1
-          ) {
-            triggerUpExpand();
-            return;
-          }
-
-          // Spring snap back
+          // Snap back cleanly and clear gesture overlay
+          setExclusiveGestureMode('none');
           Animated.spring(pan, {
             toValue: { x: 0, y: 0 },
-            friction: 6,
-            tension: 75,
+            friction: 7,
+            tension: 85,
             useNativeDriver: true,
           }).start();
         },
         onPanResponderTerminate: () => {
-          stopHoldJiggle();
+          resetPressScale();
+          setExclusiveGestureMode('none');
           Animated.spring(pan, {
             toValue: { x: 0, y: 0 },
-            friction: 6,
+            friction: 7,
             useNativeDriver: true,
           }).start();
         },
       }),
-    [pan, jiggleRot, startTouchJiggle, stopHoldJiggle, flyOutRight, flyOutLeft, triggerUpExpand],
+    [
+      pan,
+      pressScale,
+      resetPressScale,
+      setExclusiveGestureMode,
+      flyOutRight,
+      flyOutLeft,
+      triggerUpExpand,
+    ],
   );
 
   if (!activeProfile) return null;
 
   const dragRotate = pan.x.interpolate({
     inputRange: [-SCREEN_WIDTH / 2, 0, SCREEN_WIDTH / 2],
-    outputRange: ['-11deg', '0deg', '11deg'],
+    outputRange: ['-9deg', '0deg', '9deg'],
     extrapolate: 'clamp',
-  });
-  const jiggleDeg = jiggleRot.interpolate({
-    inputRange: [-2, 0, 2],
-    outputRange: ['-2deg', '0deg', '2deg'],
   });
 
-  // Directional feedback opacities & scales
-  const likeOpacity = pan.x.interpolate({
-    inputRange: [15, 100],
-    outputRange: [0, 1],
-    extrapolate: 'clamp',
-  });
   const likeScale = pan.x.interpolate({
-    inputRange: [15, 110],
-    outputRange: [0.78, 1.06],
-    extrapolate: 'clamp',
-  });
-  const passOpacity = pan.x.interpolate({
-    inputRange: [-100, -15],
-    outputRange: [1, 0],
+    inputRange: [18, 105],
+    outputRange: [0.85, 1.08],
     extrapolate: 'clamp',
   });
   const passScale = pan.x.interpolate({
-    inputRange: [-110, -15],
-    outputRange: [1.06, 0.78],
+    inputRange: [-105, -18],
+    outputRange: [1.08, 0.85],
     extrapolate: 'clamp',
   });
   const upOpacity = pan.y.interpolate({
-    inputRange: [-105, -25],
+    inputRange: [-105, -24],
     outputRange: [1, 0],
     extrapolate: 'clamp',
   });
 
-  // Back card scale-up as top card moves
   const nextScale = pan.x.interpolate({
     inputRange: [-180, 0, 180],
     outputRange: [1, 0.94, 1],
@@ -449,7 +375,6 @@ export const DiscoverSwipeDeck = forwardRef<
 
   return (
     <View style={[styles.stackWrapper, { height: cardHeight }]}>
-      {/* Background next card preview */}
       {nextProfile ? (
         <Animated.View
           pointerEvents="none"
@@ -478,7 +403,6 @@ export const DiscoverSwipeDeck = forwardRef<
         </Animated.View>
       ) : null}
 
-      {/* Interactive Top Card */}
       <Animated.View
         {...panResponder.panHandlers}
         style={[
@@ -489,7 +413,6 @@ export const DiscoverSwipeDeck = forwardRef<
               { translateX: pan.x },
               { translateY: pan.y },
               { rotate: dragRotate },
-              { rotate: jiggleDeg },
               { scale: pressScale },
             ],
           },
@@ -501,7 +424,6 @@ export const DiscoverSwipeDeck = forwardRef<
           resizeMode="cover"
         />
 
-        {/* Photo Progress Bars */}
         {activeProfile.photos.length > 1 ? (
           <View style={styles.photoBarsRow}>
             {activeProfile.photos.map((_, idx) => (
@@ -516,106 +438,79 @@ export const DiscoverSwipeDeck = forwardRef<
           </View>
         ) : null}
 
-        {/* Top Badges */}
         <View style={styles.cardTopBadges}>
           <View style={styles.intentPill}>
-            <Text style={styles.intentPillText}>
+            <Text style={styles.intentPillText} numberOfLines={1}>
               {activeProfile.openTo.join(' & ')}
             </Text>
           </View>
-          {activeProfile.isVerified && <VerifiedBadge />}
+          {activeProfile.isVerified ? <VerifiedBadge /> : null}
         </View>
 
-        {/* Right Edge LIKE Aura + Classic Circle Stamp */}
-        <Animated.View
-          pointerEvents="none"
-          style={[styles.edgeGlowRight, { opacity: likeOpacity }]}
-        >
-          <LinearGradient
-            colors={['rgba(16,122,77,0)', 'rgba(16,122,77,0.32)']}
-            start={{ x: 0, y: 0.5 }}
-            end={{ x: 1, y: 0.5 }}
-            style={StyleSheet.absoluteFill}
-          />
-          <Animated.View
-            style={[styles.stampLikeCircle, { transform: [{ scale: likeScale }] }]}
-          >
-            <Ionicons name="heart" size={32} color="#10B981" />
-            <Text style={styles.stampLikeText}>LIKE</Text>
-          </Animated.View>
-        </Animated.View>
-
-        {/* Left Edge SKIP Aura + Classic Circle Stamp */}
-        <Animated.View
-          pointerEvents="none"
-          style={[styles.edgeGlowLeft, { opacity: passOpacity }]}
-        >
-          <LinearGradient
-            colors={['rgba(220,38,38,0.32)', 'rgba(220,38,38,0)']}
-            start={{ x: 0, y: 0.5 }}
-            end={{ x: 1, y: 0.5 }}
-            style={StyleSheet.absoluteFill}
-          />
-          <Animated.View
-            style={[styles.stampSkipCircle, { transform: [{ scale: passScale }] }]}
-          >
-            <Ionicons name="close" size={34} color="#EF4444" />
-            <Text style={styles.stampSkipText}>SKIP</Text>
-          </Animated.View>
-        </Animated.View>
-
-        {/* Top Edge SWIPE UP Profile Open Indicator */}
-        <Animated.View
-          pointerEvents="none"
-          style={[styles.edgeGlowTop, { opacity: upOpacity }]}
-        >
-          <LinearGradient
-            colors={['rgba(169,29,46,0.65)', 'rgba(169,29,46,0)']}
-            style={StyleSheet.absoluteFill}
-          />
-          <View style={styles.upBadge}>
-            <Ionicons name="arrow-up" size={16} color={Colors.textOnPrimary} />
-            <Text style={styles.upBadgeText}>Open Full Description</Text>
+        {/* Single Exclusive Overlay: LIKE (glowing popped heart + text under) */}
+        {gestureMode === 'like' ? (
+          <View pointerEvents="none" style={styles.centerActionOverlay}>
+            <Animated.View
+              style={[
+                styles.likeGlowBadge,
+                { transform: [{ scale: likeScale }] },
+              ]}
+            >
+              <Ionicons name="heart" size={44} color={Colors.accent} />
+              <Text style={styles.likeActionLabel}>Like</Text>
+            </Animated.View>
           </View>
-        </Animated.View>
+        ) : null}
 
-        {/* Double-Tap Heart Burst Center Animation */}
+        {/* Single Exclusive Overlay: SKIP (clean cross sign + text under) */}
+        {gestureMode === 'pass' ? (
+          <View pointerEvents="none" style={styles.centerActionOverlay}>
+            <Animated.View
+              style={[
+                styles.skipBadge,
+                { transform: [{ scale: passScale }] },
+              ]}
+            >
+              <Ionicons name="close" size={44} color={Colors.textPrimary} />
+              <Text style={styles.skipActionLabel}>Skip</Text>
+            </Animated.View>
+          </View>
+        ) : null}
+
+        {/* Single Exclusive Overlay: SWIPE UP Open Full Description */}
+        {gestureMode === 'up' ? (
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.edgeGlowTop, { opacity: upOpacity }]}
+          >
+            <LinearGradient
+              colors={['rgba(169,29,46,0.65)', 'rgba(169,29,46,0)']}
+              style={StyleSheet.absoluteFill}
+            />
+            <View style={styles.upBadge}>
+              <Ionicons name="arrow-up" size={16} color={Colors.textOnPrimary} />
+              <Text style={styles.upBadgeText}>Open Full Description</Text>
+            </View>
+          </Animated.View>
+        ) : null}
+
+        {/* Simple glowing heart pop when button/double-tap triggers Like */}
         <Animated.View
           pointerEvents="none"
           style={[
             styles.heartBurstWrap,
             {
-              opacity: heartBurstOpacity,
-              transform: [{ scale: heartBurstScale }],
+              opacity: heartPopOpacity,
+              transform: [{ scale: heartPopScale }],
             },
           ]}
         >
-          <View style={styles.heartBurstCircle}>
-            <Ionicons name="heart" size={56} color={Colors.accent} />
+          <View style={styles.likeGlowBadge}>
+            <Ionicons name="heart" size={46} color={Colors.accent} />
+            <Text style={styles.likeActionLabel}>Like</Text>
           </View>
         </Animated.View>
 
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.floatingMiniHeart,
-            {
-              opacity: floatHeartOpacity,
-              transform: [{ translateY: floatHeartY }],
-            },
-          ]}
-        >
-          <Ionicons name="heart" size={24} color={Colors.textOnPrimary} />
-        </Animated.View>
-
-        {/* Fly-out confirmation pill */}
-        {flyOverlayText ? (
-          <View style={styles.flyToast}>
-            <Text style={styles.flyToastText}>{flyOverlayText}</Text>
-          </View>
-        ) : null}
-
-        {/* Bottom Info Gradient */}
         <LinearGradient
           colors={[Colors.cardOverlayStart, Colors.cardOverlayEnd]}
           style={styles.cardGradient}
@@ -713,38 +608,63 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: Spacing.xs,
   },
   intentPill: {
     backgroundColor: Colors.translucentWhite,
     paddingHorizontal: Spacing.sm,
     paddingVertical: 5,
     borderRadius: Radii.pill,
+    maxWidth: '68%',
   },
   intentPillText: {
     ...Typography.captionBold,
     color: Colors.textPrimary,
   },
-  edgeGlowRight: {
+  centerActionOverlay: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
-    justifyContent: 'flex-start',
-    alignItems: 'flex-start',
-    paddingTop: 68,
-    paddingLeft: Spacing.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  edgeGlowLeft: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    justifyContent: 'flex-start',
-    alignItems: 'flex-end',
-    paddingTop: 68,
-    paddingRight: Spacing.lg,
+  likeGlowBadge: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: 'rgba(255,255,255,0.95)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: Colors.accent,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.48,
+    shadowRadius: 18,
+    elevation: 10,
+  },
+  likeActionLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.accent,
+    marginTop: 2,
+  },
+  skipBadge: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: 'rgba(255,255,255,0.96)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: Colors.border,
+    ...Shadows.elevated,
+  },
+  skipActionLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+    marginTop: 2,
   },
   edgeGlowTop: {
     position: 'absolute',
@@ -754,42 +674,6 @@ const styles = StyleSheet.create({
     height: 150,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  stampLikeCircle: {
-    width: 82,
-    height: 82,
-    borderRadius: 41,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: 'rgba(16,185,129,0.4)',
-    backgroundColor: 'rgba(255,255,255,0.96)',
-    ...Shadows.elevated,
-  },
-  stampLikeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#10B981',
-    letterSpacing: 1.4,
-    marginTop: 1,
-  },
-  stampSkipCircle: {
-    width: 82,
-    height: 82,
-    borderRadius: 41,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: 'rgba(239,68,68,0.4)',
-    backgroundColor: 'rgba(255,255,255,0.96)',
-    ...Shadows.elevated,
-  },
-  stampSkipText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#EF4444',
-    letterSpacing: 1.4,
-    marginTop: -1,
   },
   upBadge: {
     flexDirection: 'row',
@@ -809,38 +693,11 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: '38%',
     left: '50%',
-    marginLeft: -48,
-    width: 96,
-    height: 96,
+    marginLeft: -50,
+    width: 100,
+    height: 100,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  heartBurstCircle: {
-    width: 92,
-    height: 92,
-    borderRadius: 46,
-    backgroundColor: 'rgba(255,255,255,0.92)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...Shadows.elevated,
-  },
-  floatingMiniHeart: {
-    position: 'absolute',
-    top: '34%',
-    left: '56%',
-  },
-  flyToast: {
-    position: 'absolute',
-    bottom: 130,
-    alignSelf: 'center',
-    backgroundColor: Colors.textPrimary,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: 8,
-    borderRadius: Radii.pill,
-  },
-  flyToastText: {
-    ...Typography.label,
-    color: Colors.textOnPrimary,
   },
   cardGradient: {
     position: 'absolute',

@@ -2,9 +2,10 @@ const crypto = require('node:crypto');
 const express = require('express');
 const { getStore } = require('../db');
 const { requireAuth } = require('../auth');
-const { checkRateLimit } = require('../services/redis');
 const { toPublicUser } = require('../serializers');
-const { emitToUser } = require('../realtime');
+const { emitToUser, emitToAdmins } = require('../realtime');
+const { checkRateLimit } = require('../services/redis');
+const { storeEncryptedFrame } = require('../services/evidenceVault');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
@@ -17,13 +18,30 @@ const DEFAULT_FACE_LANDMARKER_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 
 const CHALLENGE_POOL = [
-  { type: 'BLINK_BOTH_EYES', label: 'Blink both eyes naturally twice', holdMs: 800 },
-  { type: 'TURN_HEAD_LEFT', label: 'Slowly turn your head left', holdMs: 900 },
-  { type: 'TURN_HEAD_RIGHT', label: 'Slowly turn your head right', holdMs: 900 },
-  { type: 'LOOK_UP', label: 'Tilt your chin slightly up', holdMs: 800 },
-  { type: 'LOOK_DOWN', label: 'Look slightly downward', holdMs: 800 },
-  { type: 'HOLD_NATURAL', label: 'Hold steady facing straight ahead', holdMs: 1200 },
+  { type: 'BLINK_BOTH_EYES', label: 'Blink both eyes naturally', holdMs: 600 },
+  { type: 'TURN_HEAD_LEFT', label: 'Slowly turn your head left', holdMs: 700 },
+  { type: 'TURN_HEAD_RIGHT', label: 'Slowly turn your head right', holdMs: 700 },
+  { type: 'LOOK_UP', label: 'Tilt your chin slightly up', holdMs: 650 },
+  { type: 'LOOK_DOWN', label: 'Look slightly downward', holdMs: 650 },
+  { type: 'HOLD_NATURAL', label: 'Hold steady facing straight ahead', holdMs: 800 },
 ];
+
+const RISK_EXPLANATIONS = {
+  STATIC_OR_FROZEN_FRAME:
+    'Facial motion variance across frames was unusually static, consistent with a still photograph or frozen frame.',
+  POSSIBLE_SCREEN_REPLAY:
+    'Detected high specular glare or low luminance dynamic range typical of recapturing a screen.',
+  FLAT_2D_SURFACE_SUSPECTED:
+    'Measured 3D depth parallax during head motion was consistent with a flat 2D print or surface.',
+  DECLARED_AGE_BELOW_18:
+    'Account declared date of birth does not meet the mandatory 18+ eligibility requirement.',
+  PAD_SCORE_LOW:
+    'Calibrated passive anti-spoofing model scored the presentation below the live-person threshold.',
+  PAD_INFERENCE_FAILED:
+    'On-device passive anti-spoofing model failed to execute cleanly; queued for manual verification review.',
+  LOW_TRACKING_CONSISTENCY:
+    'Face tracking was interrupted repeatedly or obscured across challenge stages.',
+};
 
 function generateRandomizedChallenges() {
   const shuffled = [...CHALLENGE_POOL];
@@ -34,7 +52,7 @@ function generateRandomizedChallenges() {
   const picked = shuffled.slice(0, 3);
   const seq = [
     ...picked,
-    { type: 'RETURN_CENTER', label: 'Return your face to center', holdMs: 700 },
+    { type: 'RETURN_CENTER', label: 'Return your face to center', holdMs: 600 },
   ];
   return seq.map((item, idx) => ({
     id: `chg_${idx + 1}_${crypto.randomBytes(4).toString('hex')}`,
@@ -65,12 +83,18 @@ router.get(
       padModelUrl: process.env.PAD_TFLITE_MODEL_URL || null,
       sessionTtlMs: SESSION_TTL_MS,
       maxRetries: MAX_RETRIES,
+      evidenceFrameCount: 3,
       privacyDisclosure: {
         onDeviceOnly: true,
         continuousFootageUploaded: false,
         rawBiometricsStored: false,
+        temporaryEvidenceFrames: 3,
+        encryptedAtRest: true,
+        autoDeletedOnApproval: true,
+        retentionOnRejection:
+          'Upon rejection, an authorized safety reviewer either deletes all 3 frames immediately or retains them in encrypted private storage for a time-limited safety investigation.',
         adminMetadataShared:
-          'Administrators see verification status, passive PAD confidence, risk indicators, challenge completion metadata, retry count, and timestamps—never continuous video or biometric templates.',
+          'Authorized reviewers see active challenge results, passive PAD status, calibrated risk classification, telemetry summary, timestamps, and 3 temporary encrypted evidence frames (automatically purged upon approval).',
       },
     });
   },
@@ -99,10 +123,19 @@ router.post(
       status: 'FACE_DETECTION',
       challenges,
       activeChallengeResults: [],
-      padResult: null,
+      padResult: {
+        padStatus: 'NOT_RUN',
+        padModelLoaded: false,
+        liveConfidence: null,
+        spoofProbability: null,
+        suspiciousIndicators: [],
+        riskLevel: 'MANUAL_REVIEW_REQUIRED',
+      },
       confidenceScore: 0,
       riskIndicators: [],
       suspiciousIndicators: [],
+      evidenceFrames: [],
+      telemetrySummary: null,
       failedReason: null,
       retryCount: 0,
       manualReviewStatus: 'none',
@@ -264,17 +297,32 @@ router.post(
     const challengeResults = Array.isArray(body.challengeResults)
       ? body.challengeResults
       : [];
-    const padResult = body.padResult && typeof body.padResult === 'object'
-      ? body.padResult
-      : { padModelLoaded: false, liveConfidence: 0, spoofProbability: 1, suspiciousIndicators: ['MISSING_PAD'] };
+
+    const rawPad = body.padResult && typeof body.padResult === 'object' ? body.padResult : {};
+    const validStatuses = ['MODEL_AVAILABLE', 'MODEL_UNAVAILABLE', 'NOT_RUN', 'INFERENCE_FAILED'];
+    const inferredPadStatus = validStatuses.includes(rawPad.padStatus)
+      ? rawPad.padStatus
+      : rawPad.padModelLoaded
+        ? 'MODEL_AVAILABLE'
+        : 'MODEL_UNAVAILABLE';
+    const padModelExecuted =
+      inferredPadStatus === 'MODEL_AVAILABLE' && Boolean(rawPad.padModelLoaded);
+
+    // Strictly never store or compute fake live/spoof scores if the PAD model wasn't loaded & executed
+    const padLiveConfidence =
+      padModelExecuted && typeof rawPad.liveConfidence === 'number'
+        ? Math.max(0, Math.min(1, Number(rawPad.liveConfidence)))
+        : null;
+    const padSpoofProbability =
+      padModelExecuted && typeof rawPad.spoofProbability === 'number'
+        ? Math.max(0, Math.min(1, Number(rawPad.spoofProbability)))
+        : null;
 
     const suspiciousIndicators = new Set([
       ...(Array.isArray(body.suspiciousIndicators) ? body.suspiciousIndicators : []),
-      ...(Array.isArray(padResult.suspiciousIndicators) ? padResult.suspiciousIndicators : []),
+      ...(Array.isArray(rawPad.suspiciousIndicators) ? rawPad.suspiciousIndicators : []),
     ]);
-    const riskIndicators = [];
 
-    // Validate every server-issued challenge was actually completed with multi-frame evidence
     let completedCount = 0;
     for (const expected of record.challenges) {
       const submitted = challengeResults.find(
@@ -285,13 +333,13 @@ router.post(
       }
     }
 
-    const allChallengesPassed = completedCount === record.challenges.length;
-    const faceConf = Number(body.faceDetectionConfidence || 0);
-    const trackCons = Number(body.trackingConsistency || 0);
-    const tempCons = Number(body.temporalConsistency || 0);
-    const liveConfidence = Number(padResult.liveConfidence || 0);
-    const padModelLoaded = Boolean(padResult.padModelLoaded);
+    const allChallengesPassed =
+      record.challenges.length > 0 && completedCount === record.challenges.length;
+    const faceConf = Math.max(0, Math.min(1, Number(body.faceDetectionConfidence || 0)));
+    const trackCons = Math.max(0, Math.min(1, Number(body.trackingConsistency || 0)));
+    const tempCons = Math.max(0, Math.min(1, Number(body.temporalConsistency || 0)));
 
+    const riskIndicators = [];
     if (suspiciousIndicators.has('STATIC_OR_FROZEN_FRAME_PRESENTATION')) {
       riskIndicators.push('STATIC_OR_FROZEN_FRAME');
     }
@@ -301,21 +349,113 @@ router.post(
     if (suspiciousIndicators.has('LOW_3D_DEPTH_PARALLAX')) {
       riskIndicators.push('FLAT_2D_SURFACE_SUSPECTED');
     }
-    if (!padModelLoaded) {
-      riskIndicators.push('PAD_WEIGHTS_NOT_DEPLOYED_ON_DEVICE');
+    if (padModelExecuted && padLiveConfidence !== null && padLiveConfidence < 0.45) {
+      riskIndicators.push('PAD_SCORE_LOW');
     }
     if (declaredAge < 18) {
       riskIndicators.push('DECLARED_AGE_BELOW_18');
     }
 
-    const combinedConfidence = Math.round(
-      (0.2 * faceConf +
-        0.2 * trackCons +
-        0.25 * (allChallengesPassed ? 1 : completedCount / Math.max(1, record.challenges.length)) +
-        0.25 * liveConfidence +
-        0.1 * tempCons) *
-        1000,
-    ) / 1000;
+    // Store up to 3 encrypted temporary evidence frames
+    const rawFrames = Array.isArray(body.evidenceFrames) ? body.evidenceFrames.slice(0, 3) : [];
+    const storedFrameMeta = [];
+    for (const frame of rawFrames) {
+      if (!frame || typeof frame.base64 !== 'string') continue;
+      try {
+        const meta = await storeEncryptedFrame({
+          verificationId: record.id,
+          userId: req.user.id,
+          challengeStage: frame.challengeStage || 'ACTIVE_CHALLENGE',
+          capturedAt: frame.capturedAt || now,
+          base64: frame.base64,
+          qualityScore: frame.qualityScore || faceConf,
+        });
+        storedFrameMeta.push(meta);
+      } catch (err) {
+        console.warn('[Verification] Skipping malformed evidence frame:', err.message);
+      }
+    }
+
+    if (storedFrameMeta.length > 0) {
+      await audit(store, {
+        verificationId: record.id,
+        userId: req.user.id,
+        action: 'EVIDENCE_FRAMES_CAPTURED',
+        reason: `Captured ${storedFrameMeta.length} encrypted temporary evidence frames.`,
+        metadata: {
+          frameIds: storedFrameMeta.map((f) => f.id),
+          stages: storedFrameMeta.map((f) => f.challengeStage),
+        },
+      });
+    }
+
+    // Classify understandable risk level without conflating missing PAD weights or mild lighting with fraud
+    let riskLevel = 'MANUAL_REVIEW_REQUIRED';
+    if (
+      declaredAge < 18 ||
+      riskIndicators.includes('STATIC_OR_FROZEN_FRAME') ||
+      riskIndicators.includes('PAD_SCORE_LOW')
+    ) {
+      riskLevel = 'HIGH_RISK';
+    } else if (riskIndicators.includes('POSSIBLE_SCREEN_REPLAY') || riskIndicators.includes('FLAT_2D_SURFACE_SUSPECTED')) {
+      riskLevel = 'MEDIUM_RISK';
+    } else if (!padModelExecuted) {
+      riskLevel = inferredPadStatus === 'INFERENCE_FAILED' ? 'MANUAL_REVIEW_REQUIRED' : 'MODEL_UNAVAILABLE';
+    } else if (padLiveConfidence !== null && padLiveConfidence >= 0.78 && riskIndicators.length === 0) {
+      riskLevel = 'LOW_RISK';
+    }
+
+    const riskReasons = riskIndicators.map((code) => ({
+      code,
+      explanation: RISK_EXPLANATIONS[code] || code,
+    }));
+
+    const padResultToStore = {
+      padStatus: inferredPadStatus,
+      padModelLoaded: padModelExecuted,
+      padModelName: rawPad.padModelName || null,
+      padModelLicense: rawPad.padModelLicense || null,
+      padCertifiedStandard: rawPad.padCertifiedStandard || null,
+      liveConfidence: padLiveConfidence,
+      spoofProbability: padSpoofProbability,
+      opticalScore: typeof rawPad.opticalScore === 'number' ? rawPad.opticalScore : null,
+      temporalDepthScore:
+        typeof rawPad.temporalDepthScore === 'number' ? rawPad.temporalDepthScore : null,
+      inferenceLatencyMs:
+        typeof rawPad.inferenceLatencyMs === 'number' ? rawPad.inferenceLatencyMs : null,
+      suspiciousIndicators: Array.from(suspiciousIndicators),
+      riskLevel,
+      riskReasons,
+    };
+
+    const telemetrySummary = {
+      engine: body.engine === 'mediapipe' ? 'mediapipe' : 'mlkit',
+      faceDetectionConfidence: faceConf,
+      trackingConsistency: trackCons,
+      temporalConsistency: tempCons,
+      interruptionEvents: Array.isArray(body.interruptionEvents)
+        ? body.interruptionEvents.slice(0, 20)
+        : [],
+      consentAcceptedAt: Number(body.consentAcceptedAt),
+      evidenceFrameCount: storedFrameMeta.length,
+    };
+
+    // Confidence score reflects only executed models (no fake PAD confidence mixed in when PAD unavailable)
+    const combinedConfidence = padModelExecuted && padLiveConfidence !== null
+      ? Math.round(
+          (0.2 * faceConf +
+            0.2 * trackCons +
+            0.25 * (allChallengesPassed ? 1 : completedCount / Math.max(1, record.challenges.length)) +
+            0.25 * padLiveConfidence +
+            0.1 * tempCons) *
+            1000,
+        ) / 1000
+      : Math.round(
+          (0.35 * faceConf +
+            0.3 * trackCons +
+            0.35 * (allChallengesPassed ? 1 : completedCount / Math.max(1, record.challenges.length))) *
+            1000,
+        ) / 1000;
 
     let finalStatus = 'MANUAL_REVIEW';
     let manualReviewStatus = 'pending';
@@ -325,27 +465,28 @@ router.post(
       finalStatus = 'FAILED';
       manualReviewStatus = 'rejected';
       failedReason = 'Eligibility requires declared age of 18 or older.';
-    } else if (!allChallengesPassed || faceConf < 0.6 || tempCons < 0.45) {
+    } else if (!allChallengesPassed || faceConf < 0.55 || tempCons < 0.4) {
       finalStatus = 'RETRY_REQUIRED';
       manualReviewStatus = 'none';
       failedReason =
         'Active liveness challenges were incomplete or tracking was interrupted.';
     } else if (
       riskIndicators.includes('STATIC_OR_FROZEN_FRAME') ||
-      (padModelLoaded && liveConfidence < 0.45)
+      (padModelExecuted && padLiveConfidence !== null && padLiveConfidence < 0.45)
     ) {
       finalStatus = 'FAILED';
       manualReviewStatus = 'pending';
       failedReason = 'Presentation attack suspected during liveness verification.';
-    } else if (padModelLoaded && liveConfidence >= 0.78 && riskIndicators.length === 0) {
+    } else if (padModelExecuted && padLiveConfidence !== null && padLiveConfidence >= 0.78 && riskIndicators.length === 0) {
       finalStatus = 'VERIFIED';
       manualReviewStatus = 'auto_approved';
     } else {
       finalStatus = 'MANUAL_REVIEW';
       manualReviewStatus = 'pending';
-      failedReason = padModelLoaded
-        ? 'Borderline passive liveness confidence queued for review.'
-        : 'Queued for verification review (calibrated on-device TFLite PAD model artifact not active).';
+      failedReason =
+        inferredPadStatus === 'MODEL_AVAILABLE'
+          ? 'Borderline passive anti-spoofing score queued for verification review.'
+          : 'Your ID verification passed active liveness and is queued for reviewer check.';
     }
 
     const updatedRecord = await store.saveVerificationSession({
@@ -353,21 +494,32 @@ router.post(
       nonceConsumed: true,
       status: finalStatus,
       activeChallengeResults: challengeResults,
-      padResult,
+      padResult: padResultToStore,
       confidenceScore: combinedConfidence,
       riskIndicators,
       suspiciousIndicators: Array.from(suspiciousIndicators),
+      evidenceFrames: storedFrameMeta,
+      telemetrySummary,
       failedReason,
       manualReviewStatus,
       updatedAt: now,
     });
 
+    // Advance user onboarding to 'complete' on VERIFIED or MANUAL_REVIEW (user can use app while check runs; isVerified stays false until approved!)
     let updatedUser = req.user;
     if (finalStatus === 'VERIFIED') {
-      const nextStage = req.user.onboardingStage === 3 ? 'complete' : req.user.onboardingStage;
+      const nextStage =
+        req.user.onboardingStage === 3 || req.user.onboardingStage === 1
+          ? 'complete'
+          : req.user.onboardingStage;
       updatedUser = await store.updateUser(req.user.id, {
         isVerified: true,
         onboardingStage: nextStage,
+      });
+    } else if (finalStatus === 'MANUAL_REVIEW') {
+      updatedUser = await store.updateUser(req.user.id, {
+        isVerified: false,
+        onboardingStage: 'complete',
       });
     }
 
@@ -378,9 +530,12 @@ router.post(
       reason: failedReason || 'Multi-layer verification evaluated',
       metadata: {
         confidenceScore: combinedConfidence,
-        padModelLoaded,
-        liveConfidence,
+        padStatus: inferredPadStatus,
+        padModelLoaded: padModelExecuted,
+        liveConfidence: padLiveConfidence,
+        riskLevel,
         riskIndicators,
+        evidenceFrameCount: storedFrameMeta.length,
       },
     });
 
@@ -389,12 +544,20 @@ router.post(
       status: finalStatus,
       manualReviewStatus,
     });
+    emitToAdmins('admin:verifications:updated', {
+      verificationId: updatedRecord.id,
+      userId: req.user.id,
+      status: finalStatus,
+    });
+    emitToAdmins('admin:badges:updated', { reason: 'verification_submitted' });
 
     res.json({
       verificationId: updatedRecord.id,
       status: finalStatus,
       manualReviewStatus,
       failedReason,
+      riskLevel,
+      padStatus: inferredPadStatus,
       confidenceScore: combinedConfidence,
       retryCount: updatedRecord.retryCount,
       maxRetries: MAX_RETRIES,
@@ -418,6 +581,8 @@ router.get(
       status: record.status,
       manualReviewStatus: record.manualReviewStatus,
       failedReason: record.failedReason,
+      riskLevel: record.padResult?.riskLevel || 'MANUAL_REVIEW_REQUIRED',
+      padStatus: record.padResult?.padStatus || 'NOT_RUN',
       retryCount: record.retryCount,
       maxRetries: MAX_RETRIES,
       expiresAt: record.expiresAt,

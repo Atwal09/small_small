@@ -73,8 +73,14 @@ export default function AuthScreen() {
   const handleOAuthUrl = useCallback(
     async (incomingUrl: string | null) => {
       if (!incomingUrl) return;
+      if (
+        !/^(affordating|exp|https):\/\//i.test(incomingUrl) ||
+        !incomingUrl.includes('auth-callback')
+      ) {
+        return;
+      }
       const parsed = ExpoLinking.parse(incomingUrl);
-      if (parsed.path !== 'auth-callback' && !incomingUrl.includes('auth-callback')) {
+      if (parsed.path !== 'auth-callback' && parsed.hostname !== 'auth-callback') {
         return;
       }
       awaitingGoogleRef.current = false;
@@ -82,10 +88,10 @@ export default function AuthScreen() {
       const errParam = parsed.queryParams?.error;
       if (typeof errParam === 'string' && errParam) {
         setGoogleLoading(false);
-        setError(decodeURIComponent(errParam));
+        setError(decodeURIComponent(errParam).slice(0, 180));
         return;
       }
-      if (typeof codeParam === 'string' && codeParam) {
+      if (typeof codeParam === 'string' && codeParam && codeParam.length <= 512) {
         setGoogleLoading(true);
         setError(null);
         try {

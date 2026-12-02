@@ -38,14 +38,27 @@ function createApp() {
 
   app.set('trust proxy', 1);
 
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
   const allowedOrigins = process.env.ALLOWED_ORIGINS
     ? process.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
     : null;
+  if (process.env.NODE_ENV === 'production' && !allowedOrigins) {
+    console.warn('[Security] ALLOWED_ORIGINS is not configured in production; restricting CORS.');
+  }
   app.use(
     cors(
       allowedOrigins
         ? { origin: allowedOrigins, credentials: true }
-        : undefined,
+        : process.env.NODE_ENV === 'production'
+          ? { origin: ['https://affordating.workforme.space', 'https://admin.workforme.space'], credentials: true }
+          : undefined,
     ),
   );
   app.use(express.json({ limit: '10mb' }));
@@ -76,6 +89,8 @@ function createApp() {
         return res.status(404).json({ error: 'Media not found.' });
       }
       res.setHeader('Content-Type', media.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       res.send(media.data);
     }),
@@ -128,61 +143,15 @@ function createApp() {
   });
 
   app.get('/admin', (_req, res) => {
+    const adminPortal = process.env.ADMIN_PANEL_URL || 'https://admin.workforme.space';
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Affordating Verification Admin</title>
-    <style>
-      body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#fdf9f8;color:#1c1515;margin:0;padding:24px}
-      .wrap{max-width:1160px;margin:0 auto}
-      .hdr{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px}
-      .badge{background:#ff5459;color:#fff;padding:6px 14px;border-radius:999px;font-weight:800;font-size:13px}
-      input,button{font:inherit;padding:9px 14px;border-radius:10px;border:1px solid #eadddd}
-      button{background:#a91d2e;color:#fff;border:none;cursor:pointer;font-weight:600}
-      button.sec{background:#fdeceb;color:#a91d2e}
-      button.warn{background:#dc2626;color:#fff}
-      table{width:100%;border-collapse:collapse;background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 2px 10px rgba(28,21,21,0.06)}
-      th,td{padding:12px;text-align:left;border-bottom:1px solid #f2e8e8;font-size:13px;vertical-align:top}
-      th{background:#fdf2f2;font-weight:700}
-      .pill{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700}
-      .VERIFIED{background:#d9fbe8;color:#107a4d}.MANUAL_REVIEW{background:#fef3c7;color:#d97706}.FAILED,.RETRY_REQUIRED{background:#fee2e2;color:#dc2626}
-    </style></head><body><div class="wrap">
-      <div class="hdr">
-        <div><span class="badge">Affordating</span><h2 style="margin:8px 0 0">Biometric Verification & PAD Admin Review</h2></div>
-        <div><input id="key" type="password" placeholder="Admin API Key (x-admin-key)" /><button onclick="load()">Load Records</button></div>
-      </div>
-      <div id="msg" style="margin-bottom:12px;color:#6e6262;font-size:13px"></div>
-      <table><thead><tr><th>Verification / User</th><th>Status</th><th>Active Challenges</th><th>Passive PAD & Risks</th><th>Confidence / Retries</th><th>Actions</th></tr></thead><tbody id="rows"></tbody></table>
-    </div>
-    <script>
-      async function load(){
-        const key=document.getElementById('key').value.trim();
-        const r=await fetch('/api/admin/verifications',{headers:{'x-admin-key':key}});
-        const j=await r.json();
-        if(!r.ok){document.getElementById('msg').textContent=j.error||'Unauthorized';return;}
-        document.getElementById('msg').textContent=j.records.length+' verification records loaded';
-        document.getElementById('rows').innerHTML=j.records.map(rec=>\`<tr>
-          <td><b>\${rec.verificationId}</b><br/>\${rec.userLabel}<br/><small>User: \${rec.userId} | Declared: \${rec.declaredGender}, \${rec.declaredAge}</small><br/><small>\${new Date(rec.timestamp).toLocaleString()}</small></td>
-          <td><span class="pill \${rec.status}">\${rec.status}</span><br/><small>Review: \${rec.manualReviewStatus}</small><br/><small style="color:#dc2626">\${rec.failedReason||''}</small></td>
-          <td>\${(rec.activeChallengeResults||[]).map(c=>\`<div>\${c.type}: <b>\${c.completed?'PASS':'FAIL'}</b> (\${c.confirmingFrames}f)</div>\`).join('')||'-'}</td>
-          <td>PAD Model: \${rec.padResult?.padModelLoaded?'Loaded':'Not Loaded'}<br/>Live Conf: \${rec.padResult?.liveConfidence ?? '-'}<br/>Risks: \${(rec.riskIndicators||[]).join(', ')||'None'}<br/>Suspicious: \${(rec.suspiciousIndicators||[]).join(', ')||'None'}</td>
-          <td>Score: <b>\${rec.confidenceScore}</b><br/>Retries: \${rec.retryCount}</td>
-          <td><div style="display:flex;flex-direction:column;gap:6px">
-            <button onclick="decide('\${rec.verificationId}','approve')">Approve</button>
-            <button class="sec" onclick="decide('\${rec.verificationId}','request_reverification')">Re-verify</button>
-            <button class="warn" onclick="decide('\${rec.verificationId}','reject')">Reject</button>
-          </div></td>
-        </tr>\`).join('');
-      }
-      async function decide(id,decision){
-        const key=document.getElementById('key').value.trim();
-        const reason=prompt('Audit reason for '+decision+':','')||'';
-        const r=await fetch('/api/admin/verifications/'+encodeURIComponent(id)+'/decision',{
-          method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key},body:JSON.stringify({decision,reason})
-        });
-        const j=await r.json();
-        if(!r.ok){alert(j.error||'Failed');return;}
-        load();
-      }
-    </script></body></html>`);
+    res.send(
+      `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Affordating Admin Portal</title></head>` +
+        `<body style="font-family:-apple-system,sans-serif;max-width:520px;margin:64px auto;padding:24px;text-align:center;color:#1c1515">` +
+        `<h2>Affordating Admin Console Moved</h2>` +
+        `<p>Use the authenticated Next.js RBAC Admin Console at <a href="${adminPortal}">${adminPortal}</a>.</p>` +
+        `</body></html>`,
+    );
   });
 
   app.use('/api/auth', authRoutes);

@@ -53,6 +53,10 @@ export default function RootLayout() {
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
           <Stack.Screen name="settings" />
+          <Stack.Screen
+            name="upgrade"
+            options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }}
+          />
           <Stack.Screen name="edit-profile" />
           <Stack.Screen name="message-requests" />
           <Stack.Screen name="blind-date" />

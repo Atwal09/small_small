@@ -4,6 +4,7 @@ const { getStore } = require('../db');
 const { requireAuth } = require('../auth');
 const { toPublicUser } = require('../serializers');
 const { cacheDelPrefix } = require('../services/redis');
+const { emitToAdmins } = require('../realtime');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
@@ -59,20 +60,32 @@ router.post(
   requireAuth,
   asyncHandler(async (req, res) => {
     const { targetUserId, reason, details } = req.body || {};
-    if (!targetUserId || !reason) {
-      return res.status(400).json({ error: 'Target user and reason are required.' });
+    if (!targetUserId || !reason || targetUserId === req.user.id) {
+      return res.status(400).json({ error: 'Valid target user and reason are required.' });
     }
 
     const store = getStore();
+    const target = await store.getUserById(targetUserId);
+    if (!target) {
+      return res.status(404).json({ error: 'Reported user not found.' });
+    }
+    const reportId = `rep_${crypto.randomUUID().slice(0, 8)}`;
     await store.addReport({
-      id: `rep_${crypto.randomUUID().slice(0, 8)}`,
+      id: reportId,
       reporterId: req.user.id,
       targetUserId,
-      reason,
-      details: details || '',
+      reason: String(reason).slice(0, 120),
+      details: String(details || '').slice(0, 1000),
       createdAt: Date.now(),
     });
     await store.addBlock(req.user.id, targetUserId);
+    await Promise.all([
+      cacheDelPrefix(`discover:${req.user.id}:`),
+      cacheDelPrefix(`discover:${targetUserId}:`),
+      cacheDelPrefix('admin:badges'),
+    ]);
+    emitToAdmins('admin:reports:updated', { reportId, targetUserId });
+    emitToAdmins('admin:badges:updated', { reason: 'report_created' });
 
     res.status(201).json({ ok: true });
   }),

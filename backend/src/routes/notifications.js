@@ -127,8 +127,32 @@ router.get(
       }
     }
 
+    const lastSeenAt =
+      typeof store.getUserNotificationLastSeen === 'function'
+        ? await store.getUserNotificationLastSeen(meId)
+        : 0;
+
     items.sort((a, b) => b.createdAt - a.createdAt);
-    res.json({ notifications: items });
+    const enriched = items.map((item) => ({
+      ...item,
+      unread: Number(item.createdAt || 0) > lastSeenAt,
+    }));
+    const unreadCount = enriched.filter((i) => i.unread).length;
+    res.json({ notifications: enriched, unreadCount, lastSeenAt });
+  }),
+);
+
+router.post(
+  '/mark-read',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const ts = Date.now();
+    const lastSeenAt =
+      typeof store.markNotificationsSeen === 'function'
+        ? await store.markNotificationsSeen(req.user.id, ts)
+        : ts;
+    res.json({ ok: true, unreadCount: 0, lastSeenAt });
   }),
 );
 
@@ -155,7 +179,11 @@ router.delete(
   asyncHandler(async (req, res) => {
     const { token } = req.body || {};
     if (token && typeof token === 'string') {
-      await getStore().removeDeviceToken(token.trim());
+      const store = getStore();
+      const myTokens = await store.getDeviceTokensForUser(req.user.id);
+      if (myTokens.some((t) => t.token === token.trim())) {
+        await store.removeDeviceToken(token.trim());
+      }
     }
     res.json({ ok: true });
   }),

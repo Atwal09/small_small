@@ -25,7 +25,13 @@ class JsonStore {
     db.deviceTokens = db.deviceTokens || [];
     db.verificationSessions = db.verificationSessions || [];
     db.verificationAuditLogs = db.verificationAuditLogs || [];
+    db.biometricEvidenceFrames = db.biometricEvidenceFrames || [];
+    db.userNotificationState = db.userNotificationState || {};
     return db;
+  }
+
+  async ping() {
+    this._load();
   }
 
   _load() {
@@ -66,13 +72,28 @@ class JsonStore {
 
   async saveOtp(key, entry) {
     const db = this._load();
-    db.otps[key] = entry;
+    db.otps[key] = { ...entry, failedAttempts: entry.failedAttempts || 0 };
     this._save();
   }
 
   async getOtp(key) {
     const db = this._load();
-    return db.otps[key] || null;
+    const entry = db.otps[key] || null;
+    if (!entry) return null;
+    if (Number(entry.expiresAt || 0) < Date.now()) {
+      delete db.otps[key];
+      this._save();
+      return null;
+    }
+    return entry;
+  }
+
+  async incrementOtpFailure(key) {
+    const db = this._load();
+    if (!db.otps[key]) return 0;
+    db.otps[key].failedAttempts = Number(db.otps[key].failedAttempts || 0) + 1;
+    this._save();
+    return db.otps[key].failedAttempts;
   }
 
   async deleteOtp(key) {
@@ -125,6 +146,17 @@ class JsonStore {
     db.stories = db.stories.filter((s) => s.userId !== id);
     db.hangouts = db.hangouts.filter((h) => h.hostId !== id);
     db.blocks = db.blocks.filter((b) => b.blockerId !== id && b.blockedId !== id);
+    db.reports = (db.reports || []).filter((r) => r.reporterId !== id && r.targetUserId !== id);
+    db.deviceTokens = (db.deviceTokens || []).filter((t) => t.userId !== id);
+    db.verificationSessions = (db.verificationSessions || []).filter((v) => v.userId !== id);
+    db.verificationAuditLogs = (db.verificationAuditLogs || []).filter((l) => l.userId !== id);
+    db.biometricEvidenceFrames = (db.biometricEvidenceFrames || []).filter((f) => f.userId !== id);
+    db.inAppNotifications = (db.inAppNotifications || []).filter((n) => n.userId !== id);
+    db.userWarnings = (db.userWarnings || []).filter((w) => w.userId !== id);
+    if (db.userNotificationState) delete db.userNotificationState[id];
+    for (const [k, v] of this.mediaMap.entries()) {
+      if (v.userId === id) this.mediaMap.delete(k);
+    }
     this._save();
   }
 
@@ -242,24 +274,39 @@ class JsonStore {
     this._save();
   }
 
+  _pruneConvMessages(conv) {
+    if (!conv) return null;
+    const now = Date.now();
+    const threeDaysAgo = now - 3 * 24 * 60 * 60 * 1000;
+    return {
+      ...conv,
+      messages: (conv.messages || []).filter(
+        (m) => Number(m.createdAt || 0) >= threeDaysAgo && (!m.expiresAt || m.expiresAt > now),
+      ),
+    };
+  }
+
   async getConversationsForUser(userId) {
     const db = this._load();
-    return db.conversations.filter((c) => c.participantIds.includes(userId));
+    return db.conversations
+      .filter((c) => c.participantIds.includes(userId))
+      .map((c) => this._pruneConvMessages(c));
   }
 
   async getConversationById(id) {
     const db = this._load();
-    return db.conversations.find((c) => c.id === id) || null;
+    const c = db.conversations.find((c) => c.id === id) || null;
+    return this._pruneConvMessages(c);
   }
 
   async findConversationBetween(userAId, userBId) {
     const db = this._load();
-    return (
+    const c =
       db.conversations.find(
-        (c) =>
-          c.participantIds.includes(userAId) && c.participantIds.includes(userBId),
-      ) || null
-    );
+        (conv) =>
+          conv.participantIds.includes(userAId) && conv.participantIds.includes(userBId),
+      ) || null;
+    return this._pruneConvMessages(c);
   }
 
   async createConversation(conv) {
@@ -282,7 +329,11 @@ class JsonStore {
     const db = this._load();
     const conv = db.conversations.find((c) => c.id === convId);
     if (!conv) return null;
-    conv.messages.push(message);
+    const msgWithExpiry = {
+      ...message,
+      expiresAt: message.expiresAt || Number(message.createdAt || Date.now()) + 3 * 24 * 60 * 60 * 1000,
+    };
+    conv.messages.push(msgWithExpiry);
     if (incrementFreeCount) {
       conv.freeMessagesSentBy = conv.freeMessagesSentBy || {};
       conv.freeMessagesSentBy[senderId] = (conv.freeMessagesSentBy[senderId] || 0) + 1;
@@ -290,7 +341,7 @@ class JsonStore {
     conv.unreadBy = conv.unreadBy || {};
     conv.unreadBy[recipientId] = (conv.unreadBy[recipientId] || 0) + 1;
     this._save();
-    return conv;
+    return this._pruneConvMessages(conv);
   }
 
   async markConversationRead(convId, userId) {
@@ -327,6 +378,26 @@ class JsonStore {
     return true;
   }
 
+  async deleteStory(storyId) {
+    const db = this._load();
+    const before = db.stories.length;
+    db.stories = db.stories.filter((s) => s.id !== storyId);
+    if (db.stories.length !== before) {
+      this._save();
+      return true;
+    }
+    return false;
+  }
+
+  async markStoryExpiryNotified(storyId) {
+    const db = this._load();
+    const s = db.stories.find((item) => item.id === storyId);
+    if (s) {
+      s.expiryNotified = true;
+      this._save();
+    }
+  }
+
   async getHangouts() {
     return [...this._load().hangouts];
   }
@@ -340,6 +411,26 @@ class JsonStore {
     db.hangouts.unshift(hangout);
     this._save();
     return hangout;
+  }
+
+  async deleteHangout(id) {
+    const db = this._load();
+    const before = db.hangouts.length;
+    db.hangouts = db.hangouts.filter((h) => h.id !== id);
+    if (db.hangouts.length !== before) {
+      this._save();
+      return true;
+    }
+    return false;
+  }
+
+  async markHangoutExpiryNotified(id) {
+    const db = this._load();
+    const h = db.hangouts.find((item) => item.id === id);
+    if (h) {
+      h.expiryNotified = true;
+      this._save();
+    }
   }
 
   async updateHangout(id, patch) {
@@ -392,12 +483,55 @@ class JsonStore {
     this._save();
   }
 
-  async saveMedia({ id, mimeType, buffer }) {
-    this.mediaMap.set(id, { id, mimeType, data: buffer });
+  async saveMedia({ id, userId, mimeType, buffer }) {
+    this.mediaMap.set(id, { id, userId, mimeType, data: buffer });
   }
 
   async getMedia(id) {
     return this.mediaMap.get(id) || null;
+  }
+
+  async getUserNotificationLastSeen(userId) {
+    const db = this._load();
+    return Number((db.userNotificationState && db.userNotificationState[userId]) || 0);
+  }
+
+  async markNotificationsSeen(userId, ts = Date.now()) {
+    const db = this._load();
+    db.userNotificationState = db.userNotificationState || {};
+    db.userNotificationState[userId] = Math.max(
+      Number(db.userNotificationState[userId] || 0),
+      ts,
+    );
+    this._save();
+    return db.userNotificationState[userId];
+  }
+
+  async purgeExpiredContent() {
+    const db = this._load();
+    const now = Date.now();
+    const threeDaysAgo = now - 3 * 24 * 60 * 60 * 1000;
+    let changed = false;
+    for (const conv of db.conversations || []) {
+      const before = conv.messages.length;
+      conv.messages = conv.messages.filter(
+        (m) => Number(m.createdAt || 0) >= threeDaysAgo && (!m.expiresAt || m.expiresAt > now),
+      );
+      if (conv.messages.length !== before) changed = true;
+    }
+    const beforeStories = (db.stories || []).length;
+    db.stories = (db.stories || []).filter(
+      (s) => (!s.archiveExpiresAt || s.archiveExpiresAt > now) && Number(s.createdAt || 0) >= now - 5 * 24 * 60 * 60 * 1000,
+    );
+    if (db.stories.length !== beforeStories) changed = true;
+
+    const beforeHangouts = (db.hangouts || []).length;
+    db.hangouts = (db.hangouts || []).filter(
+      (h) => !h.archiveExpiresAt || h.archiveExpiresAt > now,
+    );
+    if (db.hangouts.length !== beforeHangouts) changed = true;
+
+    if (changed) this._save();
   }
 
   async saveDeviceToken({ userId, token, platform = 'android' }) {

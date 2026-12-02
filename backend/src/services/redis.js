@@ -15,7 +15,14 @@ function buildRedisOptions(url, overrides = {}) {
     maxRetriesPerRequest: null,
     enableReadyCheck: true,
     lazyConnect: false,
-    ...(isTls ? { tls: { rejectUnauthorized: false } } : {}),
+    ...(isTls
+      ? {
+          tls: {
+            rejectUnauthorized: process.env.REDIS_SSL_REJECT_UNAUTHORIZED === 'false' ? false : true,
+            ...(process.env.REDIS_CA_CERT ? { ca: process.env.REDIS_CA_CERT } : {}),
+          },
+        }
+      : {}),
     ...overrides,
   };
 }
@@ -144,6 +151,11 @@ async function checkRateLimit(key, maxRequests, windowSeconds) {
   }
 
   const now = Date.now();
+  if (memoryRateLimits.size > 2000) {
+    for (const [k, v] of memoryRateLimits.entries()) {
+      if (v.expiresAt < now) memoryRateLimits.delete(k);
+    }
+  }
   const entry = memoryRateLimits.get(key);
   if (!entry || entry.expiresAt < now) {
     memoryRateLimits.set(key, { count: 1, expiresAt: now + windowSeconds * 1000 });
@@ -154,6 +166,19 @@ async function checkRateLimit(key, maxRequests, windowSeconds) {
     allowed: entry.count <= maxRequests,
     remaining: Math.max(0, maxRequests - entry.count),
   };
+}
+
+async function pingRedis(timeoutMs = 1500) {
+  const redis = getRedisClient();
+  if (!redis || redis.status !== 'ready') {
+    throw new Error(`Redis not ready (status: ${redis?.status || 'uninitialized'})`);
+  }
+  const t0 = Date.now();
+  await Promise.race([
+    redis.ping(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Redis ping timeout')), timeoutMs)),
+  ]);
+  return Date.now() - t0;
 }
 
 async function closeRedis() {
@@ -169,6 +194,7 @@ async function closeRedis() {
 
 module.exports = {
   isRedisEnabled,
+  isRedisReady,
   getRedisClient,
   createRedisConnection,
   cacheGetJson,
@@ -176,5 +202,6 @@ module.exports = {
   cacheDel,
   cacheDelPrefix,
   checkRateLimit,
+  pingRedis,
   closeRedis,
 };

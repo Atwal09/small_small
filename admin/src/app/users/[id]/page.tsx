@@ -1,12 +1,23 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AdminShell } from '@/components/AdminShell';
-import { adminFetch } from '@/lib/adminApi';
+import { adminFetch, getStoredAdmin, sanitizeImageUrl } from '@/lib/adminApi';
+
+interface AuditEntry {
+  id: string;
+  adminId: string;
+  action: string;
+  reason: string;
+  newValue?: Record<string, unknown>;
+  createdAt: number;
+}
 
 interface UserDetailResponse {
+  deleted?: boolean;
   user: {
     id: string;
     firstName: string;
@@ -31,61 +42,99 @@ interface UserDetailResponse {
     subscriptionTier: string;
     safetySettings: Record<string, unknown>;
     createdAt: number;
-  };
+  } | null;
   moderation: {
     warnings: { id: string; reason: string; createdAt: number }[];
     reportsAgainst: { id: string; reason: string; status: string; createdAt: number }[];
     verifications: { id: string; status: string; confidenceScore: number; createdAt: number }[];
+    adminAuditLogs?: AuditEntry[];
   };
 }
+
+type PendingAction = 'suspend' | 'unsuspend' | 'force_reverification' | 'grant_badge' | 'revoke_badge';
 
 export default function UserDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const qc = useQueryClient();
+  const currentAdmin = getStoredAdmin();
   const [tab, setTab] = useState<'profile' | 'account' | 'safety'>('profile');
   const [busy, setBusy] = useState(false);
 
-  const { data, isLoading } = useQuery({
+  const [modalAction, setModalAction] = useState<PendingAction | 'delete' | null>(null);
+  const [actionReason, setActionReason] = useState('');
+  const [notifyUser, setNotifyUser] = useState(false);
+  const [lastReceipt, setLastReceipt] = useState<{
+    userId: string;
+    email: string;
+    action: string;
+    comment: string;
+    actorEmail: string;
+    timestamp: number;
+  } | null>(null);
+
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['admin-user', id],
     queryFn: () => adminFetch<UserDetailResponse>(`/api/admin/users/${id}`),
+    retry: 1,
   });
 
-  const runAction = async (
-    action: 'suspend' | 'unsuspend' | 'force_reverification' | 'grant_badge' | 'revoke_badge',
-  ) => {
-    const reason = window.prompt(`Audit reason for ${action}:`, '') || '';
-    if ((action === 'grant_badge' || action === 'revoke_badge') && !reason.trim()) {
-      alert('Audit reason is required.');
+  const canModerate =
+    currentAdmin?.role === 'super_admin' ||
+    currentAdmin?.role === 'moderator' ||
+    currentAdmin?.role === 'support_admin';
+  const canVerifyBadge =
+    currentAdmin?.role === 'super_admin' ||
+    currentAdmin?.role === 'moderator' ||
+    currentAdmin?.role === 'verification_reviewer';
+  const canDelete = currentAdmin?.role === 'super_admin';
+
+  const openActionModal = (act: PendingAction | 'delete') => {
+    setModalAction(act);
+    setActionReason('');
+    setNotifyUser(act === 'force_reverification');
+  };
+
+  const submitAction = async () => {
+    if (!modalAction) return;
+    if (!actionReason.trim()) {
+      alert('Please enter an audit comment/reason.');
       return;
     }
     setBusy(true);
     try {
-      await adminFetch(`/api/admin/users/${id}/action`, {
+      if (modalAction === 'delete') {
+        await adminFetch(`/api/admin/users/${id}`, {
+          method: 'DELETE',
+          body: { reason: actionReason.trim() },
+        });
+        setModalAction(null);
+        await qc.invalidateQueries({ queryKey: ['admin-users'] });
+        router.replace('/users');
+        return;
+      }
+
+      const res = await adminFetch<{
+        actionSummary?: {
+          userId: string;
+          email: string;
+          action: string;
+          comment: string;
+          actorEmail: string;
+          timestamp: number;
+        };
+      }>(`/api/admin/users/${id}/action`, {
         method: 'POST',
-        body: { action, reason },
+        body: { action: modalAction, reason: actionReason.trim(), notifyUser },
       });
+      if (res.actionSummary) {
+        setLastReceipt(res.actionSummary);
+      }
+      setModalAction(null);
       await qc.invalidateQueries({ queryKey: ['admin-user', id] });
+      await qc.invalidateQueries({ queryKey: ['admin-users'] });
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Action failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDelete = async () => {
-    const reason = window.prompt('PERMANENT DELETION — enter audit reason:', '') || '';
-    if (!reason.trim()) return;
-    if (!window.confirm('Permanently delete this user and cascade all records?')) return;
-    setBusy(true);
-    try {
-      await adminFetch(`/api/admin/users/${id}`, {
-        method: 'DELETE',
-        body: { reason },
-      });
-      router.replace('/users');
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Delete failed.');
     } finally {
       setBusy(false);
     }
@@ -95,12 +144,72 @@ export default function UserDetailPage() {
 
   return (
     <AdminShell breadcrumb={`User Management / Users / ${id}`}>
-      {isLoading || !u ? (
+      {isLoading ? (
         <div className="rounded-2xl border border-[#f2e8e8] bg-white p-8 text-center text-sm text-[#6e6262]">
           Loading user profile...
         </div>
+      ) : isError ? (
+        <div className="rounded-2xl border border-[#fee2e2] bg-white p-8 text-center space-y-3">
+          <div className="text-base font-bold text-[#dc2626]">
+            Unable to load user profile
+          </div>
+          <p className="text-xs text-[#6e6262]">
+            {error instanceof Error ? error.message : 'User profile could not be retrieved.'}
+          </p>
+          <Link
+            href="/users"
+            className="inline-block rounded-full bg-[#a91d2e] px-5 py-2 text-xs font-bold text-white"
+          >
+            Back to Users
+          </Link>
+        </div>
+      ) : data?.deleted || !u ? (
+        <div className="rounded-2xl border border-[#f2e8e8] bg-white p-8 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="rounded-full bg-[#fee2e2] px-3 py-1 text-[11px] font-bold text-[#dc2626]">
+                ACCOUNT DELETED
+              </span>
+              <h1 className="mt-2 text-lg font-bold text-[#1c1515]">
+                User {id} deleted their account
+              </h1>
+              <p className="text-xs text-[#6e6262]">
+                Personal profile data has been removed. Any surviving safety/audit references are listed below.
+              </p>
+            </div>
+            <Link
+              href="/users"
+              className="rounded-full bg-[#a91d2e] px-5 py-2 text-xs font-bold text-white"
+            >
+              Back to Users
+            </Link>
+          </div>
+
+          {data?.moderation?.adminAuditLogs && data.moderation.adminAuditLogs.length > 0 && (
+            <div className="rounded-xl bg-[#fdf9f8] p-4 text-xs space-y-2">
+              <div className="font-bold text-[#1c1515]">Surviving Audit Trail</div>
+              {data.moderation.adminAuditLogs.map((a) => (
+                <div key={a.id} className="border-b border-[#f2e8e8] pb-2 text-[#6e6262]">
+                  <b>{a.action}</b> · {a.reason || '-'} · {new Date(a.createdAt).toLocaleString()}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       ) : (
         <div className="space-y-5">
+          {lastReceipt && (
+            <div className="rounded-2xl border border-[#107a4d]/30 bg-[#d9fbe8]/40 p-4 text-xs text-[#1c1515]">
+              <div className="font-bold text-[#107a4d]">Action Recorded & Saved</div>
+              <div className="mt-1 grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-4">
+                <div><b>User ID:</b> {lastReceipt.userId}</div>
+                <div><b>Email:</b> {lastReceipt.email || '-'}</div>
+                <div><b>Action:</b> {lastReceipt.action}</div>
+                <div><b>Comments:</b> {lastReceipt.comment}</div>
+              </div>
+            </div>
+          )}
+
           {/* Header Card */}
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#f2e8e8] bg-white p-5">
             <div>
@@ -119,40 +228,48 @@ export default function UserDetailPage() {
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-[#6e6262]">
-                {u.id} · {u.city} · {u.gender}, {u.age} · Tier: {u.subscriptionTier} · Status:{' '}
-                <b>{u.accountStatus}</b>
+                <b>ID:</b> {u.id} · <b>Email:</b> {u.email || '-'} · {u.city} · {u.gender || 'Not specified'}, {u.age} · Tier:{' '}
+                {u.subscriptionTier} · Status: <b>{u.accountStatus}</b>
               </p>
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <button
-                disabled={busy}
-                onClick={() => runAction('force_reverification')}
-                className="rounded-full border border-[#eadddd] px-3.5 py-1.5 text-xs font-semibold hover:border-[#a91d2e]"
-              >
-                Force Re-verify
-              </button>
-              <button
-                disabled={busy}
-                onClick={() => runAction(u.isVerified ? 'revoke_badge' : 'grant_badge')}
-                className="rounded-full border border-[#eadddd] px-3.5 py-1.5 text-xs font-semibold hover:border-[#a91d2e]"
-              >
-                {u.isVerified ? 'Revoke Badge' : 'Grant Badge'}
-              </button>
-              <button
-                disabled={busy}
-                onClick={() => runAction(u.accountStatus === 'suspended' ? 'unsuspend' : 'suspend')}
-                className="rounded-full bg-[#a91d2e] px-4 py-1.5 text-xs font-bold text-white"
-              >
-                {u.accountStatus === 'suspended' ? 'Unsuspend' : 'Suspend'}
-              </button>
-              <button
-                disabled={busy}
-                onClick={handleDelete}
-                className="rounded-full bg-[#dc2626] px-4 py-1.5 text-xs font-bold text-white"
-              >
-                Delete
-              </button>
+              {canModerate && (
+                <button
+                  disabled={busy}
+                  onClick={() => openActionModal('force_reverification')}
+                  className="rounded-full border border-[#eadddd] px-3.5 py-1.5 text-xs font-semibold hover:border-[#a91d2e]"
+                >
+                  Force Re-verify
+                </button>
+              )}
+              {canVerifyBadge && (
+                <button
+                  disabled={busy}
+                  onClick={() => openActionModal(u.isVerified ? 'revoke_badge' : 'grant_badge')}
+                  className="rounded-full border border-[#eadddd] px-3.5 py-1.5 text-xs font-semibold hover:border-[#a91d2e]"
+                >
+                  {u.isVerified ? 'Revoke Badge' : 'Grant Badge'}
+                </button>
+              )}
+              {canModerate && (
+                <button
+                  disabled={busy}
+                  onClick={() => openActionModal(u.accountStatus === 'suspended' ? 'unsuspend' : 'suspend')}
+                  className="rounded-full bg-[#a91d2e] px-4 py-1.5 text-xs font-bold text-white"
+                >
+                  {u.accountStatus === 'suspended' ? 'Unsuspend' : 'Suspend'}
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  disabled={busy}
+                  onClick={() => openActionModal('delete')}
+                  className="rounded-full bg-[#dc2626] px-4 py-1.5 text-xs font-bold text-white"
+                >
+                  Delete
+                </button>
+              )}
             </div>
           </div>
 
@@ -166,7 +283,7 @@ export default function UserDetailPage() {
                   tab === t ? 'bg-[#a91d2e] text-white' : 'bg-white text-[#6e6262]'
                 }`}
               >
-                {t === 'safety' ? 'Safety History' : t}
+                {t === 'safety' ? 'Safety & Audit History' : t}
               </button>
             ))}
           </div>
@@ -210,14 +327,18 @@ export default function UserDetailPage() {
               <div className="rounded-2xl border border-[#f2e8e8] bg-white p-5">
                 <div className="mb-3 text-xs font-bold text-[#6e6262]">Profile Photos</div>
                 <div className="grid grid-cols-2 gap-2">
-                  {u.photos.map((p, idx) => (
-                    <img
-                      key={idx}
-                      src={p}
-                      alt=""
-                      className="h-32 w-full rounded-xl object-cover"
-                    />
-                  ))}
+                  {u.photos.map((p, idx) => {
+                    const safeUrl = sanitizeImageUrl(p);
+                    return safeUrl ? (
+                      <img
+                        key={idx}
+                        src={safeUrl}
+                        referrerPolicy="no-referrer"
+                        alt=""
+                        className="h-32 w-full rounded-xl object-cover"
+                      />
+                    ) : null;
+                  })}
                 </div>
               </div>
             </div>
@@ -225,11 +346,12 @@ export default function UserDetailPage() {
 
           {tab === 'account' && (
             <div className="rounded-2xl border border-[#f2e8e8] bg-white p-5 text-xs space-y-2">
+              <div>User ID: <b>{u.id}</b></div>
               <div>Email: <b>{u.email || '-'}</b></div>
               <div>Phone: <b>{u.phone || '-'}</b></div>
               <div>Onboarding Stage: <b>{String(u.onboardingStage)}</b></div>
               <div>Registered: <b>{new Date(u.createdAt).toLocaleString()}</b></div>
-              <div>Safety Settings: <pre className="mt-2 rounded-xl bg-[#fdf9f8] p-3">{JSON.stringify(u.safetySettings, null, 2)}</pre></div>
+              <div>Safety Settings: <pre className="mt-2 rounded-xl bg-[#fdf9f8] p-3 overflow-x-auto">{JSON.stringify(u.safetySettings, null, 2)}</pre></div>
             </div>
           )}
 
@@ -249,7 +371,7 @@ export default function UserDetailPage() {
                 </h3>
                 {data.moderation.reportsAgainst.map((r) => (
                   <div key={r.id} className="mt-1 text-[#6e6262]">
-                    • {r.id}: {r.reason} [{r.status}]
+                    • <Link href={`/reports/${r.id}`} className="font-semibold text-[#a91d2e] underline">{r.id}</Link>: {r.reason} [{r.status}]
                   </div>
                 ))}
               </div>
@@ -259,12 +381,78 @@ export default function UserDetailPage() {
                 </h3>
                 {data.moderation.verifications.map((v) => (
                   <div key={v.id} className="mt-1 text-[#6e6262]">
-                    • {v.id}: {v.status} (confidence {v.confidenceScore})
+                    • <Link href={`/verifications/${v.id}`} className="font-semibold text-[#a91d2e] underline">{v.id}</Link>: {v.status} (confidence {v.confidenceScore})
+                  </div>
+                ))}
+              </div>
+              <div>
+                <h3 className="font-bold text-[#1c1515]">
+                  Admin Action Audit Log ({data.moderation.adminAuditLogs?.length || 0})
+                </h3>
+                {(data.moderation.adminAuditLogs || []).map((a) => (
+                  <div key={a.id} className="mt-2 rounded-xl bg-[#fdf9f8] p-3 text-[#1c1515]">
+                    <div><b>User:</b> {u.id} · <b>Email:</b> {u.email || '-'}</div>
+                    <div><b>Action:</b> {a.action} · <b>By:</b> {String(a.newValue?.actorEmail || a.adminId)}</div>
+                    <div><b>Comments:</b> {a.reason || '-'}</div>
+                    <div className="text-[11px] text-[#6e6262]">{new Date(a.createdAt).toLocaleString()}</div>
                   </div>
                 ))}
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {modalAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-4">
+            <h3 className="text-base font-bold text-[#1c1515]">
+              Confirm {modalAction.replace('_', ' ')}
+            </h3>
+            <p className="text-xs text-[#6e6262]">
+              Target User: <b>{u?.id || id}</b> ({u?.email || '-'})
+            </p>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#6e6262]">
+                Audit Reason / Comment (Required)
+              </label>
+              <textarea
+                rows={3}
+                value={actionReason}
+                onChange={(e) => setActionReason(e.target.value)}
+                placeholder="Enter detailed reason logged to immutable audit trail..."
+                className="w-full rounded-xl border border-[#eadddd] p-3 text-xs focus:border-[#a91d2e] focus:outline-none"
+              />
+            </div>
+            {modalAction !== 'delete' && (
+              <label className="flex items-center gap-2 text-xs text-[#1c1515]">
+                <input
+                  type="checkbox"
+                  checked={notifyUser}
+                  onChange={(e) => setNotifyUser(e.target.checked)}
+                />
+                Notify user in app (unchecked keeps moderation note internal)
+              </label>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setModalAction(null)}
+                className="rounded-full border border-[#eadddd] px-4 py-2 text-xs font-semibold text-[#6e6262]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={submitAction}
+                className="rounded-full bg-[#a91d2e] px-5 py-2 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {busy ? 'Saving...' : 'Confirm Action'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </AdminShell>

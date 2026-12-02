@@ -27,6 +27,7 @@ import {
   SelectedLocation,
 } from '../../components/LocationPickerModal';
 import { useApp } from '../../store/AppContext';
+import { NON_BINARY_SUB_IDENTITIES } from '../../services/mockData';
 import { GenderOption } from '../../types/models';
 import { Colors, Layout, Radii, Shadows, Spacing, Typography } from '../../theme/tokens';
 import {
@@ -81,16 +82,22 @@ export default function OnboardingStep1() {
   const [firstName, setFirstName] = useState(currentUser.firstName);
   const [username, setUsername] = useState(currentUser.username);
   const [dob, setDob] = useState(currentUser.dateOfBirth);
-  const [city, setCity] = useState(currentUser.city === 'Chandigarh' && !currentUser.firstName ? '' : currentUser.city);
+  const [city, setCity] = useState(currentUser.city || '');
   const [neighborhood, setNeighborhood] = useState(currentUser.neighborhood ?? '');
   const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(
     typeof currentUser.latitude === 'number' && typeof currentUser.longitude === 'number'
       ? { latitude: currentUser.latitude, longitude: currentUser.longitude }
       : null,
   );
-  const [gender, setGender] = useState<GenderOption>(currentUser.gender);
+  const [gender, setGender] = useState<GenderOption | ''>(
+    currentUser.gender === 'Woman' ||
+      currentUser.gender === 'Man' ||
+      currentUser.gender === 'Non-binary'
+      ? currentUser.gender
+      : '',
+  );
   const [genderIdentityLabel, setGenderIdentityLabel] = useState(
-    safetySettings.genderIdentityLabel || 'Non-binary',
+    currentUser.subGender || safetySettings.genderIdentityLabel || 'Non-binary',
   );
 
   const [dobModalVisible, setDobModalVisible] = useState(false);
@@ -108,7 +115,7 @@ export default function OnboardingStep1() {
   const isGoogle = session?.provider === 'google';
   const dobValidation = dob.length === 10 ? validateDob(dob) : null;
 
-  const handlePickPhoto = async (slotIndex: number) => {
+  const handlePickPhoto = async (slotIndex: number, allowsEditing = false) => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
       Alert.alert(
@@ -120,8 +127,9 @@ export default function OnboardingStep1() {
 
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      allowsEditing: false,
-      quality: 0.72,
+      allowsEditing,
+      ...(allowsEditing ? { aspect: [4, 5] as [number, number] } : {}),
+      quality: 0.78,
       base64: true,
     });
 
@@ -138,17 +146,22 @@ export default function OnboardingStep1() {
 
   const handleConfirmPhotoDone = async () => {
     if (!pendingAsset) return;
-    const { slotIndex, uri, base64, mimeType } = pendingAsset;
+    const { slotIndex, base64, mimeType } = pendingAsset;
+    if (!base64) {
+      Alert.alert(
+        'Photo Read Error',
+        'Could not process this image file. Please select a JPG or PNG photo.',
+      );
+      return;
+    }
     setPendingAsset(null);
     setUploadingSlot(slotIndex);
     setError(null);
     try {
-      const finalUrl = base64
-        ? await uploadPhoto(base64, mimeType ?? 'image/jpeg')
-        : uri;
+      const finalUrl = await uploadPhoto(base64, mimeType ?? 'image/jpeg');
       const next = [...photos];
       next[slotIndex] = finalUrl;
-      setPhotos(next.filter(Boolean));
+      setPhotos(next.filter((u) => typeof u === 'string' && u.length > 0));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to upload photo.');
     } finally {
@@ -189,6 +202,10 @@ export default function OnboardingStep1() {
       setError('Please select your city or detect location.');
       return;
     }
+    if (!gender) {
+      setError('Please select your gender to continue.');
+      return;
+    }
 
     setError(null);
     setSaving(true);
@@ -205,12 +222,13 @@ export default function OnboardingStep1() {
         gender,
         ...(gender === 'Non-binary'
           ? {
+              subGender: genderIdentityLabel,
               safetySettings: {
                 ...safetySettings,
                 genderIdentityLabel,
               },
             }
-          : {}),
+          : { subGender: undefined }),
         onboardingStage: 2,
       });
       router.replace('/onboarding/step2');
@@ -355,7 +373,9 @@ export default function OnboardingStep1() {
         </View>
 
         <View style={{ flex: 1 }}>
-          <Text style={styles.label}>Location</Text>
+          <View style={styles.labelRow}>
+            <Text style={styles.label}>Location</Text>
+          </View>
           <Pressable
             onPress={() => setLocationModalVisible(true)}
             style={styles.iconInput}
@@ -442,8 +462,16 @@ export default function OnboardingStep1() {
           <View style={styles.previewCard}>
             <View style={styles.previewHeader}>
               <Text style={styles.previewTitle}>Preview Photo</Text>
-              <Pressable onPress={() => void handleConfirmPhotoDone()}>
-                <Text style={styles.doneLink}>Done</Text>
+              <Pressable
+                onPress={() => {
+                  const slot = pendingAsset?.slotIndex ?? 0;
+                  setPendingAsset(null);
+                  void handlePickPhoto(slot, true);
+                }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+              >
+                <Ionicons name="crop-outline" size={16} color={Colors.primary} />
+                <Text style={styles.doneLink}>Edit</Text>
               </Pressable>
             </View>
             {pendingAsset ? (
@@ -590,12 +618,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    minHeight: 22,
     marginBottom: Spacing.xs,
   },
   label: {
     ...Typography.label,
     color: Colors.textPrimary,
-    marginBottom: Spacing.xs,
   },
   charCount: {
     ...Typography.caption,

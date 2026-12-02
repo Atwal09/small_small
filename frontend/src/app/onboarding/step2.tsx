@@ -19,6 +19,7 @@ import {
   DIETARY_OPTIONS,
   INTEREST_OPTIONS_MORE,
   INTEREST_OPTIONS_PRIMARY,
+  NON_BINARY_SUB_IDENTITIES,
 } from '../../services/mockData';
 import { GenderPreference, IntentOption } from '../../types/models';
 import { Colors, Layout, Radii, Spacing, Typography } from '../../theme/tokens';
@@ -74,29 +75,57 @@ export default function OnboardingStep2() {
     });
   };
 
-  const goToStep3 = async (saveFields: boolean) => {
+  const [showMeIdentities, setShowMeIdentities] = useState<string[]>(
+    safetySettings.showMeIdentities || [],
+  );
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const toggleSubIdentity = (label: string) => {
+    setShowMeIdentities((prev) =>
+      prev.includes(label) ? prev.filter((i) => i !== label) : [...prev, label],
+    );
+  };
+
+  const goToStep3 = async () => {
+    const trimmedBio = bio.trim();
+    if (trimmedBio.length < 8) {
+      setFormError('Please write a short bio (at least 8 characters).');
+      return;
+    }
+    if (openTo.length === 0) {
+      setFormError('Please select at least one option under "Open to".');
+      return;
+    }
+    if (!genderPreference) {
+      setFormError('Please select who you are looking to match with.');
+      return;
+    }
+    if (!height.trim()) {
+      setFormError('Please select your height.');
+      return;
+    }
+
+    setFormError(null);
     setSaving(true);
     try {
-      if (saveFields) {
-        const preferredIntent = openTo.length === 1 ? openTo[0] : 'All';
-        await updateCurrentUser({
-          bio: bio.trim(),
-          openTo,
-          interests,
-          profession: profession.trim() || undefined,
-          education: education.trim() || undefined,
-          height: height.trim() || undefined,
-          dietary: dietary || undefined,
-          safetySettings: {
-            ...safetySettings,
-            ...(genderPreference ? { genderPreference } : {}),
-            intentPreference: preferredIntent,
-          },
-          onboardingStage: 3,
-        });
-      } else {
-        await setOnboardingStage(3);
-      }
+      const preferredIntent = openTo.length === 1 ? openTo[0] : 'All';
+      await updateCurrentUser({
+        bio: trimmedBio,
+        openTo,
+        interests,
+        profession: profession.trim() || undefined,
+        education: education.trim() || undefined,
+        height: height.trim(),
+        dietary: dietary || undefined,
+        safetySettings: {
+          ...safetySettings,
+          genderPreference,
+          showMeIdentities:
+            genderPreference === 'Non-binary' ? showMeIdentities : [],
+          intentPreference: preferredIntent,
+        },
+        onboardingStage: 3,
+      });
       router.replace('/onboarding/step3');
     } catch (err) {
       Alert.alert(
@@ -113,19 +142,17 @@ export default function OnboardingStep2() {
       <OnboardingHeader
         step={2}
         onBack={() => router.replace('/onboarding/step1')}
-        rightLabel="Skip optional"
-        onRightPress={() => goToStep3(false)}
       />
 
       <Text style={styles.title}>Your vibe & plans</Text>
       <Text style={styles.subtitle}>
-        Share only what you want—nothing is pre-selected for you.
+        Complete your bio, intent, match preference, and height so Discover matches you accurately.
       </Text>
 
       <View style={styles.sectionHeader}>
-        <Text style={styles.label}>Short bio</Text>
+        <Text style={styles.label}>Short bio *</Text>
         <Text style={styles.optionalTag}>
-          {bio.length}/{INPUT_LIMITS.bio} · Optional
+          {bio.length}/{INPUT_LIMITS.bio} · Required
         </Text>
       </View>
       <TextInput
@@ -140,7 +167,7 @@ export default function OnboardingStep2() {
         textAlignVertical="top"
       />
 
-      <Text style={[styles.label, { marginTop: Spacing.md }]}>Open to</Text>
+      <Text style={[styles.label, { marginTop: Spacing.md }]}>Open to *</Text>
       <View style={styles.chipsWrap}>
         {(['Dating', 'New friends', 'Activity buddies'] as IntentOption[]).map((item) => (
           <SelectableChip
@@ -153,7 +180,7 @@ export default function OnboardingStep2() {
       </View>
 
       <Text style={[styles.label, { marginTop: Spacing.md }]}>
-        Looking for a match
+        Looking for a match *
       </Text>
       <View style={styles.chipsWrap}>
         {GENDER_PREF_OPTIONS.map((opt) => (
@@ -167,6 +194,22 @@ export default function OnboardingStep2() {
           />
         ))}
       </View>
+
+      {genderPreference === 'Non-binary' ? (
+        <View style={styles.moreDrawer}>
+          <Text style={[styles.optionalTag, { width: '100%' }]}>
+            Non-binary identities to include (optional):
+          </Text>
+          {NON_BINARY_SUB_IDENTITIES.map((ident) => (
+            <SelectableChip
+              key={ident}
+              label={ident}
+              selected={showMeIdentities.includes(ident)}
+              onPress={() => toggleSubIdentity(ident)}
+            />
+          ))}
+        </View>
+      ) : null}
 
       <View style={[styles.sectionHeader, { marginTop: Spacing.lg }]}>
         <Text style={styles.label}>Interests & hobbies</Text>
@@ -241,7 +284,7 @@ export default function OnboardingStep2() {
 
       <View style={styles.twoCol}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.label}>Height (Opt.)</Text>
+          <Text style={styles.label}>Height *</Text>
           <Pressable
             onPress={() => setHeightModalVisible(true)}
             style={styles.dropdown}
@@ -289,9 +332,15 @@ export default function OnboardingStep2() {
         </View>
       )}
 
+      {formError ? (
+        <Text style={{ color: Colors.error, fontSize: 13, fontWeight: '600', marginTop: Spacing.sm }}>
+          {formError}
+        </Text>
+      ) : null}
+
       <PrimaryButton
         title="Continue"
-        onPress={() => goToStep3(true)}
+        onPress={() => void goToStep3()}
         loading={saving}
         style={{ marginTop: Spacing.lg, marginBottom: Spacing.xl }}
       />

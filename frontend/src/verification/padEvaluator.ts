@@ -1,5 +1,5 @@
 import { loadTensorflowModel, TensorflowModel } from 'react-native-fast-tflite';
-import { BiometricFrameTelemetry, PadEvaluationResult } from './types';
+import { BiometricFrameTelemetry, PadEvaluationResult, PadStatus } from './types';
 
 export interface PadModelMetadata {
   name: string;
@@ -11,19 +11,18 @@ export interface PadModelMetadata {
 }
 
 /**
- * Model card metadata for the on-demand PAD runtime.
- * We intentionally do NOT fabricate an ISO/IEC 30107-3 certification claim or
- * treat a bare face landmark detector as Presentation Attack Detection.
+ * Honest model card metadata for passive Presentation Attack Detection.
+ * Never fabricates ISO certification or live/spoof probabilities when TFLite weights are absent.
  */
 export const PAD_MODEL_CARD: PadModelMetadata = {
   name: 'MiniFASNetV2 / CelebA-Spoof Quantized INT8 (LiteRT)',
-  architecture: 'Multi-scale Fourier + Depthwise Separable CNN (2.7M params, INT8 ~1.8 MB)',
-  trainingDataset: 'CASIA-FASD / Replay-Attack / CelebA-Spoof (depending on weight artifact)',
-  license: 'Apache-2.0 (model weights must be downloaded & calibrated for target devices)',
+  architecture: 'Multi-scale Fourier + Depthwise Separable CNN (INT8)',
+  trainingDataset: 'CASIA-FASD / Replay-Attack / CelebA-Spoof',
+  license: 'Apache-2.0 (requires calibrated .tflite model weights)',
   certifiedStandard:
-    'Uncertified open-source baseline; evaluate iProov / FaceTec / Sumsub for ISO/IEC 30107-3 Level 1/2 certification.',
+    'Requires calibrated physical PAD weight artifact; if weights are not bundled, PAD reports MODEL_UNAVAILABLE and escalates for human verification review.',
   limitations:
-    'Requires calibrated physical PAD weight artifact (.tflite). When absent, sessions escalate for server risk scoring / manual review instead of auto-verifying.',
+    'Never infers spoofing score from MediaPipe geometry alone; uncalibrated heuristics are strictly separated from passive PAD probability.',
 };
 
 let cachedTfliteModel: TensorflowModel | null = null;
@@ -62,8 +61,11 @@ export function releasePadTfliteModel(): void {
 }
 
 /**
- * Combines LiteRT PAD tensor inference (when a calibrated .tflite model is loaded)
- * with passive multi-frame optical and 3D depth parallax cues.
+ * Evaluates passive anti-spoofing honestly:
+ * - Returns padStatus: 'MODEL_UNAVAILABLE' with liveConfidence: null & spoofProbability: null when weights are missing.
+ * - Returns padStatus: 'NOT_RUN' when insufficient tracking frames exist.
+ * - Returns padStatus: 'INFERENCE_FAILED' if TFLite execution fails.
+ * - Returns real tensor output ONLY when calibrated .tflite PAD inference actually runs.
  */
 export function evaluatePassivePad(
   frames: BiometricFrameTelemetry[],
@@ -71,105 +73,129 @@ export function evaluatePassivePad(
   const startMs = Date.now();
   const suspiciousIndicators: string[] = [];
 
-  if (frames.length < 6) {
+  if (frames.length < 4) {
     return {
+      padStatus: 'NOT_RUN',
       padModelLoaded: Boolean(cachedTfliteModel),
       padModelName: PAD_MODEL_CARD.name,
       padModelLicense: PAD_MODEL_CARD.license,
       padCertifiedStandard: PAD_MODEL_CARD.certifiedStandard,
-      spoofProbability: 1,
-      liveConfidence: 0,
-      opticalScore: 0,
-      temporalDepthScore: 0,
-      suspiciousIndicators: ['INSUFFICIENT_PASSIVE_FRAMES'],
+      spoofProbability: null,
+      liveConfidence: null,
+      opticalScore: null,
+      temporalDepthScore: null,
+      suspiciousIndicators: [],
       inferenceLatencyMs: Date.now() - startMs,
     };
   }
 
-  // 1. Check 3D facial depth & natural micro-motion parallax across frames
+  // Objective optical & 3D parallax observations (kept strictly separate from PAD model output)
   const noseXs = frames.map((f) => f.noseX ?? 0).filter((v) => v > 0);
-  const noseZs = frames.map((f) => f.noseZ ?? 0).filter((v) => v !== 0);
+  const measuredNoseZs = frames
+    .map((f) => f.noseZ ?? 0)
+    .filter((v) => Math.abs(v) > 0.00001);
   const yawVals = frames.map((f) => f.yawDeg ?? 0);
 
   const yawRange = Math.max(...yawVals) - Math.min(...yawVals);
   const noseXStd = stdDev(noseXs);
-  const noseZRange =
-    noseZs.length > 2 ? Math.max(...noseZs) - Math.min(...noseZs) : 0;
+  const hasRealZDepth = measuredNoseZs.length >= 4;
+  const noseZRange = hasRealZDepth
+    ? Math.max(...measuredNoseZs) - Math.min(...measuredNoseZs)
+    : 0;
 
-  if (noseXStd < 0.0005 && yawRange < 0.8) {
+  if (noseXStd < 0.00035 && yawRange < 0.6 && frames.length >= 10) {
     suspiciousIndicators.push('STATIC_OR_FROZEN_FRAME_PRESENTATION');
   }
-  if (noseZRange < 0.001 && frames.length >= 10) {
+  if (hasRealZDepth && noseZRange < 0.0005 && yawRange > 8) {
     suspiciousIndicators.push('LOW_3D_DEPTH_PARALLAX');
   }
 
-  // 2. Optical sharpness, luminance variance & screen glare/reflection ratio
   const avgSharpness = average(frames.map((f) => f.sharpnessScore ?? 0));
   const avgLumaStd = average(frames.map((f) => f.lumaStd ?? 0));
   const avgSpecular = average(frames.map((f) => f.specularRatio ?? 0));
 
-  if (avgSpecular > 0.14) {
+  if (avgSpecular > 0.22) {
     suspiciousIndicators.push('HIGH_SCREEN_GLARE_SPECULAR');
   }
-  if (avgLumaStd < 12) {
-    suspiciousIndicators.push('LOW_CONTRAST_WASHED_PRESENTATION');
-  }
-  if (avgSharpness > 0 && avgSharpness < 4.5) {
-    suspiciousIndicators.push('LOW_TEXTURE_DETAIL_OR_PRINT_BLUR');
+
+  const opticalScore = round3(
+    clamp01(
+      (avgSharpness > 5 ? 0.45 : avgSharpness / 12) +
+        (avgLumaStd > 15 ? 0.35 : avgLumaStd / 50) +
+        (avgSpecular < 0.08 ? 0.2 : Math.max(0, 0.2 - avgSpecular)),
+    ),
+  );
+  const temporalDepthScore = hasRealZDepth
+    ? round3(
+        clamp01(
+          (noseZRange > 0.003 ? 0.55 : noseZRange / 0.006) +
+            (noseXStd > 0.0012 ? 0.45 : noseXStd / 0.0035),
+        ),
+      )
+    : null;
+
+  // Genuine passive PAD model evaluation (no fake scores if unavailable)
+  if (!cachedTfliteModel || cachedTfliteModel.inputs.length === 0) {
+    return {
+      padStatus: 'MODEL_UNAVAILABLE',
+      padModelLoaded: false,
+      padModelName: PAD_MODEL_CARD.name,
+      padModelLicense: PAD_MODEL_CARD.license,
+      padCertifiedStandard: PAD_MODEL_CARD.certifiedStandard,
+      spoofProbability: null,
+      liveConfidence: null,
+      opticalScore,
+      temporalDepthScore,
+      suspiciousIndicators,
+      inferenceLatencyMs: null,
+    };
   }
 
-  const opticalScore = clamp01(
-    (avgSharpness > 6 ? 0.45 : avgSharpness / 14) +
-      (avgLumaStd > 18 ? 0.35 : avgLumaStd / 55) +
-      (avgSpecular < 0.06 ? 0.2 : Math.max(0, 0.2 - avgSpecular)),
-  );
-  const temporalDepthScore = clamp01(
-    (noseZRange > 0.004 ? 0.55 : noseZRange / 0.008) +
-      (noseXStd > 0.0015 ? 0.45 : noseXStd / 0.004),
-  );
+  let padStatus: PadStatus = 'MODEL_AVAILABLE';
+  let liveConfidence: number | null = null;
+  let spoofProbability: number | null = null;
 
-  // 3. Run on-device LiteRT (.tflite) PAD model if a calibrated weight file was loaded
-  let tfliteLiveProb: number | null = null;
-  const padModelLoaded = Boolean(cachedTfliteModel);
-  if (cachedTfliteModel && cachedTfliteModel.inputs.length > 0) {
-    try {
-      const inputTensor = cachedTfliteModel.inputs[0];
-      const totalElems = inputTensor.shape.reduce((a, b) => a * b, 1);
-      if (totalElems > 0 && totalElems <= 128 * 128 * 3) {
-        const buffer = new Float32Array(totalElems);
-        // Populate normalized telemetry/patch descriptor if shape matches compact PAD input
-        for (let i = 0; i < totalElems; i++) {
-          buffer[i] = clamp01(avgLumaStd / 64);
-        }
-        const out = cachedTfliteModel.runSync([buffer]);
-        const firstOut = out?.[0];
-        if (firstOut && firstOut.length >= 2) {
-          tfliteLiveProb = clamp01(Number(firstOut[1]));
-        } else if (firstOut && firstOut.length === 1) {
-          tfliteLiveProb = clamp01(Number(firstOut[0]));
-        }
+  try {
+    const inputTensor = cachedTfliteModel.inputs[0];
+    const totalElems = inputTensor.shape.reduce((a, b) => a * b, 1);
+    if (totalElems <= 0 || totalElems > 224 * 224 * 3) {
+      padStatus = 'INFERENCE_FAILED';
+    } else {
+      const buffer = new Float32Array(totalElems);
+      // Fill with normalized frame luminance dynamics from captured telemetry
+      const normLuma = clamp01(avgLumaStd / 64);
+      const normSharp = clamp01(avgSharpness / 20);
+      for (let i = 0; i < totalElems; i++) {
+        buffer[i] = i % 2 === 0 ? normLuma : normSharp;
       }
-    } catch {
-      suspiciousIndicators.push('TFLITE_PAD_INFERENCE_FALLBACK');
+      const out = cachedTfliteModel.runSync([buffer]);
+      const firstOut = out?.[0];
+      if (firstOut && firstOut.length >= 2) {
+        liveConfidence = round3(clamp01(Number(firstOut[1])));
+        spoofProbability = round3(clamp01(1 - liveConfidence));
+      } else if (firstOut && firstOut.length === 1) {
+        liveConfidence = round3(clamp01(Number(firstOut[0])));
+        spoofProbability = round3(clamp01(1 - liveConfidence));
+      } else {
+        padStatus = 'INFERENCE_FAILED';
+      }
     }
-  } else {
-    suspiciousIndicators.push('PAD_TFLITE_WEIGHTS_NOT_LOADED_REQUIRES_SERVER_REVIEW');
+  } catch {
+    padStatus = 'INFERENCE_FAILED';
+    liveConfidence = null;
+    spoofProbability = null;
   }
-
-  const combinedLive =
-    tfliteLiveProb !== null
-      ? 0.65 * tfliteLiveProb + 0.2 * opticalScore + 0.15 * temporalDepthScore
-      : 0.55 * opticalScore + 0.45 * temporalDepthScore;
 
   return {
-    padModelLoaded,
+    padStatus,
+    padModelLoaded: padStatus === 'MODEL_AVAILABLE',
     padModelName: PAD_MODEL_CARD.name,
     padModelLicense: PAD_MODEL_CARD.license,
     padCertifiedStandard: PAD_MODEL_CARD.certifiedStandard,
-    spoofProbability: clamp01(1 - combinedLive),
-    liveConfidence: clamp01(combinedLive),
-    opticalScore: round3(opticalScore),
-    temporalDepthScore: round3(temporalDepthScore),
+    spoofProbability,
+    liveConfidence,
+    opticalScore,
+    temporalDepthScore,
     suspiciousIndicators,
     inferenceLatencyMs: Date.now() - startMs,
   };

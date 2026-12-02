@@ -1,8 +1,16 @@
 const crypto = require('node:crypto');
 const { getStore } = require('./db');
 
-const SECRET = process.env.JWT_SECRET || 'affordating-dev-secret-change-in-production';
+const FALLBACK_DEV_SECRET = 'affordating-dev-secret-change-in-production';
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+
+function getJwtSecret() {
+  const configured = process.env.JWT_SECRET;
+  if (process.env.NODE_ENV === 'production' && (!configured || configured === FALLBACK_DEV_SECRET || configured.length < 16)) {
+    throw new Error('FATAL: JWT_SECRET must be set (>= 16 chars) in production.');
+  }
+  return configured || FALLBACK_DEV_SECRET;
+}
 
 function base64UrlEncode(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
@@ -25,7 +33,7 @@ function signToken(payload) {
     }),
   );
   const sig = base64UrlEncode(
-    crypto.createHmac('sha256', SECRET).update(`${header}.${body}`).digest(),
+    crypto.createHmac('sha256', getJwtSecret()).update(`${header}.${body}`).digest(),
   );
   return `${header}.${body}.${sig}`;
 }
@@ -37,7 +45,7 @@ function verifyToken(token) {
 
   const [header, body, sig] = parts;
   const expectedSig = base64UrlEncode(
-    crypto.createHmac('sha256', SECRET).update(`${header}.${body}`).digest(),
+    crypto.createHmac('sha256', getJwtSecret()).update(`${header}.${body}`).digest(),
   );
 
   const a = Buffer.from(sig);
@@ -69,6 +77,9 @@ async function requireAuth(req, res, next) {
     const user = await getStore().getUserById(payload.userId);
     if (!user) {
       return res.status(401).json({ error: 'Account no longer exists.' });
+    }
+    if (typeof payload.tv === 'number' && payload.tv !== Number(user.tokenVersion || 0)) {
+      return res.status(401).json({ error: 'Session revoked. Please sign in again.' });
     }
     if (user.safetySettings?.accountStatus === 'suspended') {
       return res.status(403).json({

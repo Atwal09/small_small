@@ -67,9 +67,11 @@ router.post(
           code: 'MFA_REQUIRED',
         });
       }
-      if (!verifyTotpCode(admin.mfaSecret, mfaCode)) {
-        return res.status(401).json({ error: 'Invalid 6-digit MFA code.' });
+      const totp = verifyTotpCode(admin.mfaSecret, mfaCode, admin.lastTotpStep ?? null);
+      if (!totp.valid) {
+        return res.status(401).json({ error: 'Invalid or already-used 6-digit MFA code.' });
       }
+      await updateAdminUser(admin.id, { lastTotpStep: totp.step });
     }
 
     const accessToken = signAdminJwt(admin);
@@ -106,6 +108,10 @@ router.post(
 router.post(
   '/refresh',
   asyncHandler(async (req, res) => {
+    const rate = await checkRateLimit(`admin_refresh:${req.ip}`, 30, 300);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: 'Too many refresh requests.' });
+    }
     const { refreshToken } = req.body || {};
     if (!refreshToken) {
       return res.status(400).json({ error: 'Refresh token required.' });
@@ -176,6 +182,9 @@ router.post(
   '/mfa/setup',
   authenticateAdmin,
   asyncHandler(async (req, res) => {
+    if (req.adminActor.id === 'adm_api_key') {
+      return res.status(400).json({ error: 'MFA setup requires a named admin account.' });
+    }
     const secret = generateTotpSecret();
     await updateAdminUser(req.adminActor.id, { mfaSecret: secret });
     const otpauthUrl = `otpauth://totp/AfforDatingAdmin:${encodeURIComponent(req.adminActor.email)}?secret=${secret}&issuer=AfforDatingAdmin`;
@@ -187,15 +196,19 @@ router.post(
   '/mfa/enable',
   authenticateAdmin,
   asyncHandler(async (req, res) => {
+    if (req.adminActor.id === 'adm_api_key') {
+      return res.status(400).json({ error: 'MFA enable requires a named admin account.' });
+    }
     const { code } = req.body || {};
     const admin = await getAdminById(req.adminActor.id);
     if (!admin?.mfaSecret) {
       return res.status(400).json({ error: 'Run MFA setup first.' });
     }
-    if (!verifyTotpCode(admin.mfaSecret, code)) {
+    const totp = verifyTotpCode(admin.mfaSecret, code, admin.lastTotpStep ?? null);
+    if (!totp.valid) {
       return res.status(400).json({ error: 'Invalid 6-digit MFA code.' });
     }
-    await updateAdminUser(admin.id, { mfaEnabled: true });
+    await updateAdminUser(admin.id, { mfaEnabled: true, lastTotpStep: totp.step });
     await appendAdminAuditLog({
       adminId: admin.id,
       action: 'ADMIN_MFA_ENABLED',

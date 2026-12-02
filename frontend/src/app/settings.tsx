@@ -22,6 +22,7 @@ import {
   LocationPickerModal,
   SelectedLocation,
 } from '../components/LocationPickerModal';
+import { NON_BINARY_SUB_IDENTITIES } from '../services/mockData';
 import { useApp } from '../store/AppContext';
 import { GenderPreference, IntentOption } from '../types/models';
 import { Colors, Radii, Shadows, Spacing, Typography } from '../theme/tokens';
@@ -43,6 +44,7 @@ export default function SettingsScreen() {
   const {
     session,
     currentUser,
+    freeRewindsRemaining,
     discoveryFilters,
     safetySettings,
     blockedUsers,
@@ -98,8 +100,15 @@ export default function SettingsScreen() {
           text: 'Deactivate',
           style: 'destructive',
           onPress: async () => {
-            await deactivateAccount();
-            router.replace('/welcome');
+            try {
+              await deactivateAccount();
+              router.replace('/welcome');
+            } catch (err) {
+              Alert.alert(
+                'Deactivate Failed',
+                err instanceof Error ? err.message : 'Unable to deactivate account right now.',
+              );
+            }
           },
         },
       ],
@@ -113,11 +122,31 @@ export default function SettingsScreen() {
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete Permanently',
+          text: 'Continue',
           style: 'destructive',
-          onPress: async () => {
-            await deleteAccount();
-            router.replace('/welcome');
+          onPress: () => {
+            Alert.alert(
+              'Final Confirmation',
+              'Are you completely sure you want to permanently delete your Affordating account?',
+              [
+                { text: 'Keep Account', style: 'cancel' },
+                {
+                  text: 'Delete Forever',
+                  style: 'destructive',
+                  onPress: async () => {
+                    try {
+                      await deleteAccount();
+                      router.replace('/welcome');
+                    } catch (err) {
+                      Alert.alert(
+                        'Delete Failed',
+                        err instanceof Error ? err.message : 'Unable to delete account right now.',
+                      );
+                    }
+                  },
+                },
+              ],
+            );
           },
         },
       ],
@@ -232,6 +261,30 @@ export default function SettingsScreen() {
           ))}
         </View>
 
+        {(discoveryFilters.genderPreference || safetySettings.genderPreference) === 'Non-binary' ? (
+          <View style={[styles.chipsWrap, { marginTop: Spacing.xs }]}>
+            {NON_BINARY_SUB_IDENTITIES.map((ident) => {
+              const selectedList =
+                discoveryFilters.showMeIdentities || safetySettings.showMeIdentities || [];
+              const active = selectedList.includes(ident);
+              return (
+                <SelectableChip
+                  key={ident}
+                  label={ident}
+                  selected={active}
+                  onPress={() => {
+                    const next = active
+                      ? selectedList.filter((i) => i !== ident)
+                      : [...selectedList, ident];
+                    updateDiscoveryFilters({ showMeIdentities: next });
+                    void updateSafetySettings({ showMeIdentities: next });
+                  }}
+                />
+              );
+            })}
+          </View>
+        ) : null}
+
         <Text style={[styles.toggleTitle, { marginTop: Spacing.md, marginBottom: Spacing.xs }]}>
           Looking For
         </Text>
@@ -266,7 +319,9 @@ export default function SettingsScreen() {
           <Switch
             value={Boolean(safetySettings.paused)}
             onValueChange={(v) => updateSafetySettings({ paused: v })}
-            trackColor={{ true: Colors.primary, false: Colors.border }}
+            thumbColor="#FFFFFF"
+            ios_backgroundColor={Colors.border}
+            trackColor={{ true: Colors.primary, false: '#D1D5DB' }}
           />
         </View>
       </View>
@@ -285,7 +340,9 @@ export default function SettingsScreen() {
           <Switch
             value={safetySettings.allowOpenChatNotes}
             onValueChange={(v) => updateSafetySettings({ allowOpenChatNotes: v })}
-            trackColor={{ true: Colors.primary, false: Colors.border }}
+            thumbColor="#FFFFFF"
+            ios_backgroundColor={Colors.border}
+            trackColor={{ true: Colors.primary, false: '#D1D5DB' }}
           />
         </View>
 
@@ -327,7 +384,9 @@ export default function SettingsScreen() {
           <Switch
             value={safetySettings.blindDateOptIn !== false}
             onValueChange={(v) => updateSafetySettings({ blindDateOptIn: v })}
-            trackColor={{ true: Colors.primary, false: Colors.border }}
+            thumbColor="#FFFFFF"
+            ios_backgroundColor={Colors.border}
+            trackColor={{ true: Colors.primary, false: '#D1D5DB' }}
           />
         </View>
       </View>
@@ -346,7 +405,9 @@ export default function SettingsScreen() {
           <Switch
             value={safetySettings.showDistance}
             onValueChange={(v) => updateSafetySettings({ showDistance: v })}
-            trackColor={{ true: Colors.primary, false: Colors.border }}
+            thumbColor="#FFFFFF"
+            ios_backgroundColor={Colors.border}
+            trackColor={{ true: Colors.primary, false: '#D1D5DB' }}
           />
         </View>
 
@@ -360,7 +421,9 @@ export default function SettingsScreen() {
           <Switch
             value={safetySettings.showOnlineStatus}
             onValueChange={(v) => updateSafetySettings({ showOnlineStatus: v })}
-            trackColor={{ true: Colors.primary, false: Colors.border }}
+            thumbColor="#FFFFFF"
+            ios_backgroundColor={Colors.border}
+            trackColor={{ true: Colors.primary, false: '#D1D5DB' }}
           />
         </View>
 
@@ -374,7 +437,9 @@ export default function SettingsScreen() {
           <Switch
             value={safetySettings.readReceipts}
             onValueChange={(v) => updateSafetySettings({ readReceipts: v })}
-            trackColor={{ true: Colors.primary, false: Colors.border }}
+            thumbColor="#FFFFFF"
+            ios_backgroundColor={Colors.border}
+            trackColor={{ true: Colors.primary, false: '#D1D5DB' }}
           />
         </View>
 
@@ -416,29 +481,30 @@ export default function SettingsScreen() {
                   notificationPrefs: { ...notifPrefs, [item.key]: v },
                 })
               }
-              trackColor={{ true: Colors.primary, false: Colors.border }}
+              thumbColor="#FFFFFF"
+              ios_backgroundColor={Colors.border}
+              trackColor={{ true: Colors.primary, false: '#D1D5DB' }}
             />
           </View>
         ))}
       </View>
 
-      {/* Affordating+ Promo & Support */}
+      {/* Affordating+ Promo & Upgrade Plan Section */}
       <View style={styles.plusCard}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.plusTitle}>Affordating+</Text>
+          <Text style={styles.plusTitle}>
+            {safetySettings.subscriptionTier === 'plus'
+              ? 'Affordating+ Active'
+              : 'Upgrade to Affordating+'}
+          </Text>
           <Text style={styles.toggleSub}>
-            Unlimited Open Chat notes, priority Blind Dates, and see who liked you.
+            Unlimited rewinds ({freeRewindsRemaining}/3 free left), priority Blind Dates, and see who liked you.
           </Text>
         </View>
         <PrimaryButton
           title="Upgrade"
           compact
-          onPress={() =>
-            Alert.alert(
-              'Affordating+',
-              'Memberships are managed securely on workforme.space and Play Store.',
-            )
-          }
+          onPress={() => router.push('/upgrade')}
         />
       </View>
 

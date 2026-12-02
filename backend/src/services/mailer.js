@@ -59,7 +59,7 @@ async function sendViaResend({ to, subject, html, text }) {
 }
 
 async function sendViaBrevo({ to, subject, html, text }) {
-  const senderRaw = process.env.EMAIL_FROM || process.env.SMTP_USER || 'noreply@workforme.space';
+  const senderRaw = cleanEnv(process.env.EMAIL_FROM) || cleanEnv(process.env.SMTP_USER) || 'noreply@workforme.space';
   const match = senderRaw.match(/^(.*)<([^>]+)>$/);
   const sender = match
     ? { name: match[1].trim(), email: match[2].trim() }
@@ -68,7 +68,7 @@ async function sendViaBrevo({ to, subject, html, text }) {
   const res = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
     headers: {
-      'api-key': process.env.BREVO_API_KEY,
+      'api-key': cleanEnv(process.env.BREVO_API_KEY),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -87,13 +87,14 @@ async function sendViaBrevo({ to, subject, html, text }) {
 }
 
 function sendViaSmtp({ to, subject, html, text }) {
-  const host = process.env.SMTP_HOST;
-  const port = Number(process.env.SMTP_PORT || 465);
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  const fromAddr = (process.env.EMAIL_FROM || user).replace(/^.*<([^>]+)>$/, '$1').trim();
-  const fromHeader = process.env.EMAIL_FROM || `Affordating <${fromAddr}>`;
-  const useImplicitTls = port === 465 || process.env.SMTP_SECURE === 'true';
+  const host = cleanEnv(process.env.SMTP_HOST);
+  const port = Number(cleanEnv(process.env.SMTP_PORT) || 465);
+  const user = cleanEnv(process.env.SMTP_USER);
+  const pass = cleanEnv(process.env.SMTP_PASS);
+  const emailFrom = cleanEnv(process.env.EMAIL_FROM);
+  const fromAddr = (emailFrom || user).replace(/^.*<([^>]+)>$/, '$1').trim();
+  const fromHeader = emailFrom || `Affordating <${fromAddr}>`;
+  const useImplicitTls = port === 465 || cleanEnv(process.env.SMTP_SECURE) === 'true';
 
   return new Promise((resolve, reject) => {
     let socket = useImplicitTls
