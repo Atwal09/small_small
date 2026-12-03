@@ -554,10 +554,10 @@ function withBiometricPipeline(config) {
         `dependencies {\n    ${MEDIAPIPE_TASKS_DEP}\n    ${MLKIT_FACE_DEP}\n    ${CAMERA_CORE_DEP}`,
       );
     }
-    if (!contents.includes('noUncompress')) {
+    if (!contents.includes('noCompress')) {
       contents = contents.replace(
         /android\s*\{/,
-        `android {\n    androidResources {\n        noUncompress += ['task', 'tflite']\n    }`,
+        `android {\n    androidResources {\n        noCompress += ['task', 'tflite']\n    }`,
       );
     }
     mod.modResults.contents = contents;

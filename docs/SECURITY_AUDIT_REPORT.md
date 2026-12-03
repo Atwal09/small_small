@@ -47,7 +47,7 @@ A full-stack security, privacy, and functional audit was conducted across the AP
 10. **Temporary Encrypted Evidence Frame Vault & Retention Lifecycle (`backend/src/services/evidenceVault.js`, `backend/src/services/jobs.js`, `backend/src/routes/verification.js`, `backend/src/routes/admin.js`, `frontend/plugins/withBiometricPipeline.js`, `frontend/src/app/onboarding/step3.tsx`)**
     - **Finding:** Admin lacked temporary 3-frame randomized evidence inspection and structured approval deletion vs rejection retention workflows; bundled `.task` assets risked APK compression failure.
     - **Fix:**
-      - Bundled `face_landmarker.task` into APK assets with `androidResources { noUncompressed += ['task', 'tflite'] }` and `com.google.mediapipe:tasks-vision:0.10.21` (with instant ML Kit fallback) inside `BiometricFrameProcessorPlugin.java`.
+      - Bundled `face_landmarker.task` into APK assets with `androidResources { noCompress += ['task', 'tflite'] }` and `com.google.mediapipe:tasks-vision:0.10.21` (with instant ML Kit fallback) inside `BiometricFrameProcessorPlugin.java`.
       - Captured 3 randomized frames during active liveness via `takeSnapshot` + `BiometricModule.readFileAsBase64AndDelete` (immediate device cache wipe).
       - Encrypted frames at rest on the server using AES-256-GCM (`evidenceVault.js`).
       - Permanently deleted all 3 frames (`deleteFramesForVerification`) upon admin approval while preserving non-image metadata/audit logs; enforced mandatory rejection dialog choosing either permanent deletion or time-limited retention with documented reason; scheduled 10-minute sweep in `jobs.js`.
