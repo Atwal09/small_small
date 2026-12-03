@@ -120,6 +120,9 @@ export default function OnboardingStep3() {
   const interruptionsRef = useRef<string[]>([]);
   const totalFramesRef = useRef(0);
   const validTrackingFramesRef = useRef(0);
+  const faceDisappearedCountRef = useRef(0);
+  const multipleFacesCountRef = useRef(0);
+  const prevChallengeFramingRef = useRef<FaceFramingStatus>('MODEL_LOADING');
   const submittingRef = useRef(false);
   const detectedEngineRef = useRef<'mediapipe' | 'mlkit'>('mlkit');
 
@@ -256,6 +259,9 @@ export default function OnboardingStep3() {
       interruptionsRef.current = [];
       totalFramesRef.current = 0;
       validTrackingFramesRef.current = 0;
+      faceDisappearedCountRef.current = 0;
+      multipleFacesCountRef.current = 0;
+      prevChallengeFramingRef.current = 'MODEL_LOADING';
       submittingRef.current = false;
       capturedStagesRef.current = new Set();
       evidenceFramesRef.current = [];
@@ -364,8 +370,11 @@ export default function OnboardingStep3() {
         faceDetectionConfidence,
         trackingConsistency,
         temporalConsistency,
+        faceDisappearedCount: faceDisappearedCountRef.current,
+        multipleFacesCount: multipleFacesCountRef.current,
         challengeResults: completedChallengesRef.current,
         padResult,
+        captureQuality: padResult.captureQuality,
         evidenceFrames: evidenceFramesRef.current.slice(0, 3),
         interruptionEvents: interruptionsRef.current,
         suspiciousIndicators: padResult.suspiciousIndicators,
@@ -407,21 +416,32 @@ export default function OnboardingStep3() {
         return;
       }
 
-      totalFramesRef.current += 1;
+      if (decisionState === 'ACTIVE_CHALLENGE') {
+        totalFramesRef.current += 1;
+      }
       setFramingStatus(telemetry.framingStatus);
 
       if (telemetry.framingStatus !== 'ONE_FACE_OK') {
-        if (telemetry.framingStatus === 'MULTIPLE_FACES') {
-          interruptionsRef.current.push('MULTIPLE_FACES_INTERRUPTION');
-        } else if (telemetry.framingStatus === 'NO_FACE') {
-          interruptionsRef.current.push('FACE_DISAPPEARED');
+        if (decisionState === 'ACTIVE_CHALLENGE') {
+          const prev = prevChallengeFramingRef.current;
+          if (telemetry.framingStatus === 'MULTIPLE_FACES' && prev !== 'MULTIPLE_FACES') {
+            multipleFacesCountRef.current += 1;
+            interruptionsRef.current.push('MULTIPLE_FACES_INTERRUPTION');
+          } else if (telemetry.framingStatus === 'NO_FACE' && prev !== 'NO_FACE') {
+            faceDisappearedCountRef.current += 1;
+            interruptionsRef.current.push('FACE_DISAPPEARED');
+          }
+          prevChallengeFramingRef.current = telemetry.framingStatus;
         }
         stableFramesRef.current = 0;
         setStatusMessage(describeFramingStatus(telemetry.framingStatus));
         return;
       }
 
-      validTrackingFramesRef.current += 1;
+      if (decisionState === 'ACTIVE_CHALLENGE') {
+        validTrackingFramesRef.current += 1;
+        prevChallengeFramingRef.current = 'ONE_FACE_OK';
+      }
       if (passiveFramesRef.current.length < 40) {
         passiveFramesRef.current.push(telemetry);
       }

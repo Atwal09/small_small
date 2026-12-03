@@ -1,14 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
-  Easing,
   LayoutChangeEvent,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { Redirect, Tabs } from 'expo-router';
+import { Redirect, router, Tabs } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../../store/AppContext';
@@ -19,9 +18,18 @@ interface SlidingTabRoute {
   name: string;
 }
 
-interface CustomTabBarProps {
+interface ExpoTabsBarProps {
   state: { index: number; routes: SlidingTabRoute[] };
-  navigation: {
+  descriptors?: Record<string, { navigation?: { navigate: (name: string) => void } }>;
+  emitter?: {
+    emit: (event: {
+      type: 'tabPress';
+      target: string;
+      canPreventDefault?: boolean;
+    }) => { defaultPrevented?: boolean };
+  };
+  navigateToTab?: (routeKey: string) => void;
+  navigation?: {
     emit: (event: {
       type: 'tabPress';
       target: string;
@@ -44,38 +52,85 @@ const TAB_ICONS: Record<
 
 function SlidingTabBar({
   state,
+  descriptors,
+  emitter,
+  navigateToTab,
   navigation,
   likesCount,
   unreadMsgCount,
-}: CustomTabBarProps & { likesCount: number; unreadMsgCount: number }) {
+}: ExpoTabsBarProps & { likesCount: number; unreadMsgCount: number }) {
   const insets = useSafeAreaInsets();
   const [barWidth, setBarWidth] = useState(0);
   const slideAnim = useRef(new Animated.Value(state.index)).current;
 
-  const routeCount = state.routes.length || 5;
+  const routes = state?.routes || [];
+  const routeCount = Math.max(1, routes.length);
   const innerWidth = Math.max(0, barWidth - 12);
   const tabWidth = innerWidth / routeCount;
 
   useEffect(() => {
-    Animated.timing(slideAnim, {
-      toValue: state.index,
-      duration: 210,
-      easing: Easing.out(Easing.cubic),
+    Animated.spring(slideAnim, {
+      toValue: state?.index ?? 0,
+      stiffness: 260,
+      damping: 25,
+      mass: 0.75,
       useNativeDriver: true,
     }).start();
-  }, [state.index, slideAnim]);
+  }, [state?.index, slideAnim]);
 
   const handleLayout = (e: LayoutChangeEvent) => {
-    setBarWidth(e.nativeEvent.layout.width);
+    const w = e.nativeEvent.layout.width;
+    if (w > 0 && Math.abs(w - barWidth) > 0.5) {
+      setBarWidth(w);
+    }
   };
 
-  const translateX =
-    tabWidth > 0
-      ? slideAnim.interpolate({
-          inputRange: state.routes.map((_, i) => i),
-          outputRange: state.routes.map((_, i) => i * tabWidth),
-        })
-      : 0;
+  const safeIndices =
+    routes.length >= 2 ? routes.map((_, i) => i) : [0, 1];
+  const safeOutputs =
+    routes.length >= 2
+      ? routes.map((_, i) => i * tabWidth)
+      : [0, tabWidth];
+
+  const translateX = slideAnim.interpolate({
+    inputRange: safeIndices,
+    outputRange: safeOutputs,
+    extrapolate: 'clamp',
+  });
+
+  const handleTabPress = (route: SlidingTabRoute, isFocused: boolean) => {
+    if (emitter?.emit) {
+      const event = emitter.emit({
+        type: 'tabPress',
+        target: route.key,
+        canPreventDefault: true,
+      });
+      if (!isFocused && !event?.defaultPrevented) {
+        if (typeof navigateToTab === 'function') {
+          navigateToTab(route.key);
+        } else {
+          descriptors?.[route.key]?.navigation?.navigate(route.name);
+        }
+      }
+      return;
+    }
+
+    if (navigation?.emit && navigation?.navigate) {
+      const event = navigation.emit({
+        type: 'tabPress',
+        target: route.key,
+        canPreventDefault: true,
+      });
+      if (!isFocused && !event?.defaultPrevented) {
+        navigation.navigate(route.name);
+      }
+      return;
+    }
+
+    if (!isFocused) {
+      router.replace(`/(tabs)/${route.name}` as never);
+    }
+  };
 
   return (
     <View
@@ -99,7 +154,7 @@ function SlidingTabBar({
           />
         ) : null}
 
-        {state.routes.map((route, idx) => {
+        {routes.map((route, idx) => {
           const isFocused = state.index === idx;
           const meta = TAB_ICONS[route.name] || {
             active: 'ellipse',
@@ -113,23 +168,12 @@ function SlidingTabBar({
                 ? unreadMsgCount
                 : 0;
 
-          const onPress = () => {
-            const event = navigation.emit({
-              type: 'tabPress',
-              target: route.key,
-              canPreventDefault: true,
-            });
-            if (!isFocused && !event.defaultPrevented) {
-              navigation.navigate(route.name);
-            }
-          };
-
           return (
             <Pressable
               key={route.key}
               accessibilityRole="button"
               accessibilityState={isFocused ? { selected: true } : {}}
-              onPress={onPress}
+              onPress={() => handleTabPress(route, isFocused)}
               style={styles.tabItem}
             >
               <View style={styles.iconBox}>
@@ -166,6 +210,23 @@ function SlidingTabBar({
 export default function TabsLayout() {
   const { session, connections, conversations } = useApp();
 
+  const likesReceivedCount = connections.filter((c) => c.kind === 'like_received').length;
+  const unreadMessagesCount = conversations.reduce((acc, c) => acc + c.unreadCount, 0);
+
+  const renderTabBar = useCallback(
+    (props: unknown) => {
+      const p = (props || {}) as ExpoTabsBarProps;
+      return (
+        <SlidingTabBar
+          {...p}
+          likesCount={likesReceivedCount}
+          unreadMsgCount={unreadMessagesCount}
+        />
+      );
+    },
+    [likesReceivedCount, unreadMessagesCount],
+  );
+
   if (!session) {
     return <Redirect href="/welcome" />;
   }
@@ -180,23 +241,10 @@ export default function TabsLayout() {
     return <Redirect href="/onboarding/step1" />;
   }
 
-  const likesReceivedCount = connections.filter((c) => c.kind === 'like_received').length;
-  const unreadMessagesCount = conversations.reduce((acc, c) => acc + c.unreadCount, 0);
-
   return (
     <Tabs
-      screenOptions={{ headerShown: false }}
-      tabBar={(props: unknown) => {
-        const p = props as CustomTabBarProps;
-        return (
-          <SlidingTabBar
-            state={p.state}
-            navigation={p.navigation}
-            likesCount={likesReceivedCount}
-            unreadMsgCount={unreadMessagesCount}
-          />
-        );
-      }}
+      screenOptions={{ headerShown: false, animation: 'shift' }}
+      tabBar={renderTabBar}
     >
       <Tabs.Screen name="discover" />
       <Tabs.Screen name="connections" />

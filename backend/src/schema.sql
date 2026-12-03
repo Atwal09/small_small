@@ -360,3 +360,13 @@ CREATE TABLE IF NOT EXISTS user_notification_state (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   last_seen_at BIGINT NOT NULL DEFAULT 0
 );
+
+ALTER TABLE verification_sessions ADD COLUMN IF NOT EXISTS account_verification_status TEXT;
+ALTER TABLE verification_sessions ADD COLUMN IF NOT EXISTS active_liveness_status TEXT;
+ALTER TABLE verification_sessions ADD COLUMN IF NOT EXISTS passive_pad_status TEXT;
+ALTER TABLE verification_sessions ADD COLUMN IF NOT EXISTS admin_decision_status TEXT;
+ALTER TABLE verification_sessions ADD COLUMN IF NOT EXISTS decision_source TEXT;
+ALTER TABLE verification_sessions ADD COLUMN IF NOT EXISTS capture_quality_warnings JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE verification_sessions ADD COLUMN IF NOT EXISTS active_tracking_score DOUBLE PRECISION;
+ALTER TABLE verification_sessions ADD COLUMN IF NOT EXISTS confidence_breakdown JSONB;
+ALTER TABLE verification_sessions ALTER COLUMN confidence_score DROP NOT NULL;

@@ -300,7 +300,8 @@ export const api = {
       status: VerificationDecisionState;
       manualReviewStatus: string;
       failedReason: string | null;
-      confidenceScore: number;
+      confidenceScore: number | null;
+      activeTrackingScore?: number | null;
       retryCount: number;
       maxRetries: number;
       user: UserProfile;

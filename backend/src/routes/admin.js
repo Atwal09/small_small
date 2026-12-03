@@ -19,6 +19,12 @@ const {
   retainFrames,
   deleteFramesForVerification,
 } = require('../services/evidenceVault');
+const {
+  computeCaptureQualityWarnings,
+  deriveVerificationStatuses,
+  buildEvidenceCounts,
+  computeHonestRiskClassification,
+} = require('../services/verificationAudit');
 const { authenticateAdmin, requireRole } = require('../middleware/adminAuth');
 const {
   addUserWarning,
@@ -580,35 +586,6 @@ router.delete(
 );
 
 // 3. FACE VERIFICATION & PAD QUEUE
-function computeHonestRiskClassification(session) {
-  const realRisks = (session.riskIndicators || []).filter(
-    (ri) => ri !== 'PAD_WEIGHTS_NOT_DEPLOYED_ON_DEVICE',
-  );
-  const padStatus =
-    session.padResult?.padStatus ||
-    (session.padResult?.padModelLoaded ? 'MODEL_AVAILABLE' : 'MODEL_UNAVAILABLE');
-  const riskLevel =
-    session.padResult?.riskLevel ||
-    (realRisks.includes('STATIC_OR_FROZEN_FRAME') ||
-    realRisks.includes('DECLARED_AGE_BELOW_18') ||
-    realRisks.includes('PAD_SCORE_LOW')
-      ? 'HIGH_RISK'
-      : realRisks.length > 0
-        ? 'MEDIUM_RISK'
-        : padStatus !== 'MODEL_AVAILABLE'
-          ? 'MODEL_UNAVAILABLE'
-          : 'LOW_RISK');
-
-  return {
-    riskLevel,
-    padStatus,
-    riskReasons:
-      Array.isArray(session.padResult?.riskReasons) && session.padResult.riskReasons.length > 0
-        ? session.padResult.riskReasons
-        : realRisks.map((code) => ({ code, explanation: code })),
-  };
-}
-
 router.get(
   '/verifications',
   requireRole(['verification_reviewer', 'moderator', 'analyst']),
@@ -629,8 +606,20 @@ router.get(
 
     const records = await Promise.all(
       filtered.map(async (s) => {
-        const user = await store.getUserById(s.userId);
+        const [user, framesMeta] = await Promise.all([
+          store.getUserById(s.userId),
+          listFrameMetadata(s.id),
+        ]);
         const cls = computeHonestRiskClassification(s);
+        const statuses = deriveVerificationStatuses(s, user);
+        const evidenceInfo = buildEvidenceCounts(s, framesMeta);
+        const qualityInfo = computeCaptureQualityWarnings({
+          telemetrySummary: s.telemetrySummary || {},
+          interruptionEvents: s.telemetrySummary?.interruptionEvents || [],
+          suspiciousIndicators: s.suspiciousIndicators || [],
+          trackingConsistency: s.telemetrySummary?.trackingConsistency ?? 1,
+        });
+
         return {
           verificationId: s.id,
           userId: s.userId,
@@ -640,15 +629,30 @@ router.get(
           declaredAge: user?.age ?? null,
           declaredGender: user?.gender ?? null,
           status: s.status,
+          accountVerificationStatus: statuses.accountVerificationStatus,
+          activeLivenessStatus: statuses.activeLivenessStatus,
+          passivePadStatus: statuses.passivePadStatus,
+          adminDecisionStatus: statuses.adminDecisionStatus,
+          decisionSource: statuses.decisionSource,
           activeChallengeResults: s.activeChallengeResults,
           padResult: s.padResult,
           padStatus: cls.padStatus,
           riskLevel: cls.riskLevel,
           riskReasons: cls.riskReasons,
-          confidenceScore: s.confidenceScore,
+          confidenceScore: cls.padExecuted ? s.confidenceScore : null,
+          activeTrackingScore: cls.activeTrackingScore,
+          confidenceBreakdown: cls.confidenceBreakdown,
           riskIndicators: s.riskIndicators,
           suspiciousIndicators: s.suspiciousIndicators,
-          evidenceFrameCount: Array.isArray(s.evidenceFrames) ? s.evidenceFrames.length : 0,
+          captureQualityWarnings:
+            Array.isArray(s.captureQualityWarnings) && s.captureQualityWarnings.length > 0
+              ? s.captureQualityWarnings
+              : qualityInfo.warnings,
+          evidenceFrameCount: evidenceInfo.capturedEvidenceCount,
+          capturedEvidenceCount: evidenceInfo.capturedEvidenceCount,
+          retainedEvidenceCount: evidenceInfo.retainedEvidenceCount,
+          deletedEvidenceCount: evidenceInfo.deletedEvidenceCount,
+          evidenceLifecycleState: evidenceInfo.evidenceLifecycleState,
           failedReason: s.failedReason,
           decisionComment: s.decisionComment || null,
           decidedBy: s.decidedBy || null,
@@ -681,26 +685,27 @@ router.get(
     ]);
 
     const cls = computeHonestRiskClassification(record);
+    const statuses = deriveVerificationStatuses(record, user);
+    const evidenceInfo = buildEvidenceCounts(record, framesMeta);
+    const qualityInfo = computeCaptureQualityWarnings({
+      telemetrySummary: record.telemetrySummary || {},
+      interruptionEvents: record.telemetrySummary?.interruptionEvents || [],
+      suspiciousIndicators: record.suspiciousIndicators || [],
+      trackingConsistency: record.telemetrySummary?.trackingConsistency ?? 1,
+    });
     const retryHistory = allSessions
       .filter((s) => s.userId === record.userId)
       .map((s) => ({
         verificationId: s.id,
         status: s.status,
+        ...deriveVerificationStatuses(s, user),
         retryCount: s.retryCount,
-        confidenceScore: s.confidenceScore,
+        confidenceScore: computeHonestRiskClassification(s).padExecuted ? s.confidenceScore : null,
+        activeTrackingScore: computeHonestRiskClassification(s).activeTrackingScore,
         riskLevel: computeHonestRiskClassification(s).riskLevel,
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,
       }));
-
-    // Merge stored evidence metadata with live vault status
-    const storedMap = new Map(framesMeta.map((f) => [f.id, f]));
-    const evidenceFrames = (record.evidenceFrames || []).map((meta) => {
-      const live = storedMap.get(meta.id);
-      return live
-        ? { ...meta, ...live, available: !live.deletedAt && !live.expired }
-        : { ...meta, available: false };
-    });
 
     await store.appendVerificationAuditLog({
       id: `audit_${crypto.randomUUID().slice(0, 10)}`,
@@ -724,8 +729,15 @@ router.get(
         verificationId: record.id,
         userId: record.userId,
         status: record.status,
+        accountVerificationStatus: statuses.accountVerificationStatus,
+        activeLivenessStatus: statuses.activeLivenessStatus,
+        passivePadStatus: statuses.passivePadStatus,
+        adminDecisionStatus: statuses.adminDecisionStatus,
+        decisionSource: statuses.decisionSource,
         manualReviewStatus: record.manualReviewStatus,
-        confidenceScore: record.confidenceScore,
+        confidenceScore: cls.padExecuted ? record.confidenceScore : null,
+        activeTrackingScore: cls.activeTrackingScore,
+        confidenceBreakdown: cls.confidenceBreakdown,
         failedReason: record.failedReason,
         decisionComment: record.decisionComment || null,
         decidedBy: record.decidedBy || null,
@@ -743,7 +755,18 @@ router.get(
         padResult: record.padResult || null,
         riskIndicators: record.riskIndicators || [],
         suspiciousIndicators: record.suspiciousIndicators || [],
+        captureQualityWarnings:
+          Array.isArray(record.captureQualityWarnings) && record.captureQualityWarnings.length > 0
+            ? record.captureQualityWarnings
+            : qualityInfo.warnings,
         telemetrySummary: record.telemetrySummary || null,
+      },
+      statusBreakdown: statuses,
+      evidenceCounts: {
+        capturedCount: evidenceInfo.capturedEvidenceCount,
+        retainedCount: evidenceInfo.retainedEvidenceCount,
+        deletedCount: evidenceInfo.deletedEvidenceCount,
+        lifecycleState: evidenceInfo.evidenceLifecycleState,
       },
       riskClassification: cls,
       user: user
@@ -764,13 +787,14 @@ router.get(
           }
         : null,
       evidenceFrames: canViewImages
-        ? evidenceFrames
-        : evidenceFrames.map((f) => ({
+        ? evidenceInfo.evidenceFrames
+        : evidenceInfo.evidenceFrames.map((f) => ({
             id: f.id,
             challengeStage: f.challengeStage,
             capturedAt: f.capturedAt,
             retained: f.retained,
             deletedAt: f.deletedAt,
+            deletedReason: f.deletedReason || null,
             available: false,
           })),
       canViewImages,
@@ -958,9 +982,28 @@ router.post(
     }
 
     const latestRecord = (await store.getVerificationSession(record.id)) || record;
+    const preDecisionStatuses = deriveVerificationStatuses(latestRecord, user);
+    const nextAdminDecisionStatus =
+      decision === 'approve'
+        ? 'MANUALLY_APPROVED'
+        : decision === 'reject'
+          ? 'MANUALLY_REJECTED'
+          : 'REVERIFICATION_REQUESTED';
+    const nextAccountVerificationStatus =
+      decision === 'approve'
+        ? 'VERIFIED'
+        : decision === 'reject'
+          ? 'REJECTED'
+          : 'REVERIFICATION_REQUIRED';
+
     const updated = await store.saveVerificationSession({
       ...latestRecord,
       status: nextStatus,
+      accountVerificationStatus: nextAccountVerificationStatus,
+      activeLivenessStatus: preDecisionStatuses.activeLivenessStatus,
+      passivePadStatus: preDecisionStatuses.passivePadStatus, // Strictly preserved: NEVER coerced to PASSED on human approval
+      adminDecisionStatus: nextAdminDecisionStatus,
+      decisionSource: 'HUMAN_ADMIN',
       manualReviewStatus: nextReviewStatus,
       decisionComment: cleanComment,
       decidedBy: req.adminActor.email,
@@ -990,6 +1033,15 @@ router.post(
         userId: user.id,
         userEmail: user.email || user.phone || '',
         actorEmail: req.adminActor.email,
+        decisionSource: 'HUMAN_ADMIN',
+        decisionType:
+          decision === 'approve'
+            ? 'MANUAL_HUMAN_APPROVAL'
+            : decision === 'reject'
+              ? 'MANUAL_HUMAN_REJECTION'
+              : 'MANUAL_HUMAN_REVERIFICATION',
+        passivePadStatusAtDecision: preDecisionStatuses.passivePadStatus,
+        activeLivenessStatusAtDecision: preDecisionStatuses.activeLivenessStatus,
         comment: cleanComment,
         evidenceLifecycle,
       },

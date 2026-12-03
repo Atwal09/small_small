@@ -45,7 +45,11 @@ export default function RootLayout() {
           <Stack.Screen name="(tabs)" />
           <Stack.Screen
             name="profile/[id]"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+            options={{
+              presentation: 'modal',
+              animation: 'slide_from_bottom',
+              animationDuration: 230,
+            }}
           />
           <Stack.Screen name="chat/[id]" />
           <Stack.Screen

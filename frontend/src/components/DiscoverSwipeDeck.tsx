@@ -62,10 +62,14 @@ export const DiscoverSwipeDeck = forwardRef<
   const [pressScale] = useState(() => new Animated.Value(1));
   const [heartPopScale] = useState(() => new Animated.Value(0.6));
   const [heartPopOpacity] = useState(() => new Animated.Value(0));
+  const [photoSlideX] = useState(() => new Animated.Value(0));
+  const [photoFade] = useState(() => new Animated.Value(1));
 
   const isAnimatingOutRef = useRef(false);
+  const isTouchingRef = useRef(false);
   const lastTapRef = useRef(0);
   const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const expandResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeProfileRef = useRef(activeProfile);
   const onLikeRef = useRef(onLike);
@@ -86,17 +90,56 @@ export const DiscoverSwipeDeck = forwardRef<
     }
   }, []);
 
+  const transitionToPhoto = useCallback(
+    (direction: 1 | -1, total: number) => {
+      if (total <= 1) return;
+      photoSlideX.setValue(direction * 22);
+      photoFade.setValue(0.68);
+      setPhotoIndex((idx) => (idx + direction + total) % total);
+      Animated.parallel([
+        Animated.timing(photoSlideX, {
+          toValue: 0,
+          duration: 260,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(photoFade, {
+          toValue: 1,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    },
+    [photoSlideX, photoFade],
+  );
+
   useEffect(() => {
     setPhotoIndex(0);
     pan.setValue({ x: 0, y: 0 });
     pressScale.setValue(1);
+    photoSlideX.setValue(0);
+    photoFade.setValue(1);
     setExclusiveGestureMode('none');
     isAnimatingOutRef.current = false;
-  }, [activeProfile?.id, pan, pressScale, setExclusiveGestureMode]);
+  }, [activeProfile?.id, pan, pressScale, photoSlideX, photoFade, setExclusiveGestureMode]);
+
+  // Auto-advance profile photo smoothly every 3 seconds when card is idle
+  const photoCount = activeProfile?.photos?.length ?? 0;
+  useEffect(() => {
+    if (photoCount <= 1) return;
+    const timer = setInterval(() => {
+      if (!isTouchingRef.current && !isAnimatingOutRef.current && gestureModeRef.current === 'none') {
+        transitionToPhoto(1, photoCount);
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [activeProfile?.id, photoCount, transitionToPhoto]);
 
   useEffect(() => {
     return () => {
       if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      if (expandResetTimerRef.current) clearTimeout(expandResetTimerRef.current);
     };
   }, []);
 
@@ -177,23 +220,23 @@ export const DiscoverSwipeDeck = forwardRef<
     const profile = activeProfileRef.current;
     if (!profile || isAnimatingOutRef.current) return;
     resetPressScale();
-    setExclusiveGestureMode('none');
+    setExclusiveGestureMode('up');
 
-    Animated.sequence([
-      Animated.timing(pan, {
-        toValue: { x: 0, y: -34 },
-        duration: 130,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.spring(pan, {
-        toValue: { x: 0, y: 0 },
-        friction: 6,
-        useNativeDriver: true,
-      }),
-    ]).start();
-    onOpenProfileRef.current(profile);
-  }, [pan, resetPressScale, setExclusiveGestureMode]);
+    // Slide card smoothly up as the full description rises from beneath it
+    Animated.timing(pan, {
+      toValue: { x: 0, y: -Math.min(200, cardHeight * 0.36) },
+      duration: 185,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => {
+      onOpenProfileRef.current(profile);
+      if (expandResetTimerRef.current) clearTimeout(expandResetTimerRef.current);
+      expandResetTimerRef.current = setTimeout(() => {
+        setExclusiveGestureMode('none');
+        pan.setValue({ x: 0, y: 0 });
+      }, 280);
+    });
+  }, [pan, cardHeight, resetPressScale, setExclusiveGestureMode]);
 
   useImperativeHandle(
     ref,
@@ -213,6 +256,7 @@ export const DiscoverSwipeDeck = forwardRef<
           !isAnimatingOutRef.current &&
           (Math.abs(gesture.dx) > 4 || Math.abs(gesture.dy) > 4),
         onPanResponderGrant: () => {
+          isTouchingRef.current = true;
           Animated.spring(pressScale, {
             toValue: 1.014,
             friction: 6,
@@ -229,7 +273,6 @@ export const DiscoverSwipeDeck = forwardRef<
             setExclusiveGestureMode('none');
             return;
           }
-          // Determine single strictly dominant intended action
           if (gesture.dy < -24 && absY > absX * 1.15) {
             setExclusiveGestureMode('up');
           } else if (gesture.dx > 18 && absX >= absY * 0.85) {
@@ -239,6 +282,7 @@ export const DiscoverSwipeDeck = forwardRef<
           }
         },
         onPanResponderRelease: (evt, gesture) => {
+          isTouchingRef.current = false;
           resetPressScale();
           const profile = activeProfileRef.current;
           if (!profile || isAnimatingOutRef.current) {
@@ -249,7 +293,6 @@ export const DiscoverSwipeDeck = forwardRef<
           const absX = Math.abs(gesture.dx);
           const absY = Math.abs(gesture.dy);
 
-          // Tap vs Drag
           if (absX < 8 && absY < 8) {
             setExclusiveGestureMode('none');
             const now = Date.now();
@@ -267,11 +310,7 @@ export const DiscoverSwipeDeck = forwardRef<
             singleTapTimerRef.current = setTimeout(() => {
               const total = activeProfileRef.current?.photos.length || 1;
               if (total > 1) {
-                setPhotoIndex((idx) =>
-                  tapX < SCREEN_WIDTH * 0.42
-                    ? (idx - 1 + total) % total
-                    : (idx + 1) % total,
-                );
+                transitionToPhoto(tapX < SCREEN_WIDTH * 0.42 ? -1 : 1, total);
               }
             }, 240);
             return;
@@ -305,7 +344,6 @@ export const DiscoverSwipeDeck = forwardRef<
             return;
           }
 
-          // Snap back cleanly and clear gesture overlay
           setExclusiveGestureMode('none');
           Animated.spring(pan, {
             toValue: { x: 0, y: 0 },
@@ -315,6 +353,7 @@ export const DiscoverSwipeDeck = forwardRef<
           }).start();
         },
         onPanResponderTerminate: () => {
+          isTouchingRef.current = false;
           resetPressScale();
           setExclusiveGestureMode('none');
           Animated.spring(pan, {
@@ -332,6 +371,7 @@ export const DiscoverSwipeDeck = forwardRef<
       flyOutRight,
       flyOutLeft,
       triggerUpExpand,
+      transitionToPhoto,
     ],
   );
 
@@ -358,6 +398,16 @@ export const DiscoverSwipeDeck = forwardRef<
     outputRange: [1, 0],
     extrapolate: 'clamp',
   });
+  const descriptionPeekTranslate = pan.y.interpolate({
+    inputRange: [-180, -30, 0],
+    outputRange: [0, 36, 90],
+    extrapolate: 'clamp',
+  });
+  const descriptionPeekOpacity = pan.y.interpolate({
+    inputRange: [-140, -30, 0],
+    outputRange: [1, 0.55, 0],
+    extrapolate: 'clamp',
+  });
 
   const nextScale = pan.x.interpolate({
     inputRange: [-180, 0, 180],
@@ -375,7 +425,8 @@ export const DiscoverSwipeDeck = forwardRef<
 
   return (
     <View style={[styles.stackWrapper, { height: cardHeight }]}>
-      {nextProfile ? (
+      {/* Background next card preview */}
+      {nextProfile && gestureMode !== 'up' ? (
         <Animated.View
           pointerEvents="none"
           style={[
@@ -403,6 +454,27 @@ export const DiscoverSwipeDeck = forwardRef<
         </Animated.View>
       ) : null}
 
+      {/* Underneath Description Preview rising smoothly as card lifts upward */}
+      {gestureMode === 'up' ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.peekDescriptionSheet,
+            {
+              opacity: descriptionPeekOpacity,
+              transform: [{ translateY: descriptionPeekTranslate }],
+            },
+          ]}
+        >
+          <Text style={styles.peekTitle}>
+            About {activeProfile.firstName}, {activeProfile.age}
+          </Text>
+          <Text style={styles.peekBio} numberOfLines={3}>
+            {activeProfile.bio || 'Opening full profile details...'}
+          </Text>
+        </Animated.View>
+      ) : null}
+
       <Animated.View
         {...panResponder.panHandlers}
         style={[
@@ -418,9 +490,15 @@ export const DiscoverSwipeDeck = forwardRef<
           },
         ]}
       >
-        <Image
+        <Animated.Image
           source={{ uri: activePhotoUri }}
-          style={styles.cardImage}
+          style={[
+            styles.cardImage,
+            {
+              opacity: photoFade,
+              transform: [{ translateX: photoSlideX }],
+            },
+          ]}
           resizeMode="cover"
         />
 
@@ -447,7 +525,6 @@ export const DiscoverSwipeDeck = forwardRef<
           {activeProfile.isVerified ? <VerifiedBadge /> : null}
         </View>
 
-        {/* Single Exclusive Overlay: LIKE (glowing popped heart + text under) */}
         {gestureMode === 'like' ? (
           <View pointerEvents="none" style={styles.centerActionOverlay}>
             <Animated.View
@@ -462,7 +539,6 @@ export const DiscoverSwipeDeck = forwardRef<
           </View>
         ) : null}
 
-        {/* Single Exclusive Overlay: SKIP (clean cross sign + text under) */}
         {gestureMode === 'pass' ? (
           <View pointerEvents="none" style={styles.centerActionOverlay}>
             <Animated.View
@@ -477,7 +553,6 @@ export const DiscoverSwipeDeck = forwardRef<
           </View>
         ) : null}
 
-        {/* Single Exclusive Overlay: SWIPE UP Open Full Description */}
         {gestureMode === 'up' ? (
           <Animated.View
             pointerEvents="none"
@@ -494,7 +569,6 @@ export const DiscoverSwipeDeck = forwardRef<
           </Animated.View>
         ) : null}
 
-        {/* Simple glowing heart pop when button/double-tap triggers Like */}
         <Animated.View
           pointerEvents="none"
           style={[
@@ -576,6 +650,27 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
+  },
+  peekDescriptionSheet: {
+    position: 'absolute',
+    left: Spacing.xs,
+    right: Spacing.xs,
+    bottom: 0,
+    backgroundColor: Colors.surface,
+    borderRadius: Radii.xl,
+    padding: Spacing.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    gap: 6,
+    ...Shadows.card,
+  },
+  peekTitle: {
+    ...Typography.h3,
+    color: Colors.primary,
+  },
+  peekBio: {
+    ...Typography.body,
+    color: Colors.textSecondary,
   },
   cardImage: {
     width: '100%',

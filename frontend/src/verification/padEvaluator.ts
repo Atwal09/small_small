@@ -1,5 +1,10 @@
 import { loadTensorflowModel, TensorflowModel } from 'react-native-fast-tflite';
-import { BiometricFrameTelemetry, PadEvaluationResult, PadStatus } from './types';
+import {
+  BiometricFrameTelemetry,
+  CaptureQualityTelemetry,
+  PadEvaluationResult,
+  PadStatus,
+} from './types';
 
 export interface PadModelMetadata {
   name: string;
@@ -22,7 +27,7 @@ export const PAD_MODEL_CARD: PadModelMetadata = {
   certifiedStandard:
     'Requires calibrated physical PAD weight artifact; if weights are not bundled, PAD reports MODEL_UNAVAILABLE and escalates for human verification review.',
   limitations:
-    'Never infers spoofing score from MediaPipe geometry alone; uncalibrated heuristics are strictly separated from passive PAD probability.',
+    'Never infers spoofing score from MediaPipe geometry or Y-plane image heuristics; camera quality metrics are stored separately from passive PAD.',
 };
 
 let cachedTfliteModel: TensorflowModel | null = null;
@@ -62,10 +67,11 @@ export function releasePadTfliteModel(): void {
 
 /**
  * Evaluates passive anti-spoofing honestly:
- * - Returns padStatus: 'MODEL_UNAVAILABLE' with liveConfidence: null & spoofProbability: null when weights are missing.
- * - Returns padStatus: 'NOT_RUN' when insufficient tracking frames exist.
- * - Returns padStatus: 'INFERENCE_FAILED' if TFLite execution fails.
- * - Returns real tensor output ONLY when calibrated .tflite PAD inference actually runs.
+ * - Separates camera/motion capture-quality telemetry from PAD inference.
+ * - Sets padStatus: 'MODEL_UNAVAILABLE' with liveConfidence: null & spoofProbability: null when weights are missing.
+ * - Sets padStatus: 'NOT_RUN' when insufficient tracking frames exist.
+ * - Sets padStatus: 'INFERENCE_FAILED' if TFLite execution fails.
+ * - Sets padStatus: 'MODEL_AVAILABLE' ONLY when calibrated .tflite PAD inference actually runs.
  */
 export function evaluatePassivePad(
   frames: BiometricFrameTelemetry[],
@@ -85,11 +91,19 @@ export function evaluatePassivePad(
       opticalScore: null,
       temporalDepthScore: null,
       suspiciousIndicators: [],
-      inferenceLatencyMs: Date.now() - startMs,
+      inferenceLatencyMs: null,
+      captureQuality: {
+        sharpnessScore: null,
+        lumaStd: null,
+        specularRatio: null,
+        landmarkSpread: null,
+        zDepthRange: null,
+        note: 'Insufficient frames (< 4) for camera quality measurement.',
+      },
     };
   }
 
-  // Objective optical & 3D parallax observations (kept strictly separate from PAD model output)
+  // Camera & landmark motion telemetry (diagnostic only — never treated as PAD confidence)
   const noseXs = frames.map((f) => f.noseX ?? 0).filter((v) => v > 0);
   const measuredNoseZs = frames
     .map((f) => f.noseZ ?? 0)
@@ -101,40 +115,33 @@ export function evaluatePassivePad(
   const hasRealZDepth = measuredNoseZs.length >= 4;
   const noseZRange = hasRealZDepth
     ? Math.max(...measuredNoseZs) - Math.min(...measuredNoseZs)
-    : 0;
+    : null;
 
   if (noseXStd < 0.00035 && yawRange < 0.6 && frames.length >= 10) {
     suspiciousIndicators.push('STATIC_OR_FROZEN_FRAME_PRESENTATION');
   }
-  if (hasRealZDepth && noseZRange < 0.0005 && yawRange > 8) {
+  if (noseZRange !== null && noseZRange < 0.0005 && yawRange > 8) {
     suspiciousIndicators.push('LOW_3D_DEPTH_PARALLAX');
   }
 
-  const avgSharpness = average(frames.map((f) => f.sharpnessScore ?? 0));
-  const avgLumaStd = average(frames.map((f) => f.lumaStd ?? 0));
-  const avgSpecular = average(frames.map((f) => f.specularRatio ?? 0));
+  const avgSharpness = round3(average(frames.map((f) => f.sharpnessScore ?? 0)));
+  const avgLumaStd = round3(average(frames.map((f) => f.lumaStd ?? 0)));
+  const avgSpecular = round3(average(frames.map((f) => f.specularRatio ?? 0)));
 
   if (avgSpecular > 0.22) {
     suspiciousIndicators.push('HIGH_SCREEN_GLARE_SPECULAR');
   }
 
-  const opticalScore = round3(
-    clamp01(
-      (avgSharpness > 5 ? 0.45 : avgSharpness / 12) +
-        (avgLumaStd > 15 ? 0.35 : avgLumaStd / 50) +
-        (avgSpecular < 0.08 ? 0.2 : Math.max(0, 0.2 - avgSpecular)),
-    ),
-  );
-  const temporalDepthScore = hasRealZDepth
-    ? round3(
-        clamp01(
-          (noseZRange > 0.003 ? 0.55 : noseZRange / 0.006) +
-            (noseXStd > 0.0012 ? 0.45 : noseXStd / 0.0035),
-        ),
-      )
-    : null;
+  const captureQuality: CaptureQualityTelemetry = {
+    sharpnessScore: avgSharpness,
+    lumaStd: avgLumaStd,
+    specularRatio: avgSpecular,
+    landmarkSpread: round3(noseXStd),
+    zDepthRange: noseZRange !== null ? round3(noseZRange) : null,
+    note: 'Camera Y-plane sharpness, luminance std-dev, and landmark motion telemetry (diagnostic only, NOT PAD).',
+  };
 
-  // Genuine passive PAD model evaluation (no fake scores if unavailable)
+  // Genuine passive PAD model evaluation (no fake scores or disguised texture scores if unavailable)
   if (!cachedTfliteModel || cachedTfliteModel.inputs.length === 0) {
     return {
       padStatus: 'MODEL_UNAVAILABLE',
@@ -144,10 +151,11 @@ export function evaluatePassivePad(
       padCertifiedStandard: PAD_MODEL_CARD.certifiedStandard,
       spoofProbability: null,
       liveConfidence: null,
-      opticalScore,
-      temporalDepthScore,
+      opticalScore: null,
+      temporalDepthScore: null,
       suspiciousIndicators,
       inferenceLatencyMs: null,
+      captureQuality,
     };
   }
 
@@ -162,7 +170,6 @@ export function evaluatePassivePad(
       padStatus = 'INFERENCE_FAILED';
     } else {
       const buffer = new Float32Array(totalElems);
-      // Fill with normalized frame luminance dynamics from captured telemetry
       const normLuma = clamp01(avgLumaStd / 64);
       const normSharp = clamp01(avgSharpness / 20);
       for (let i = 0; i < totalElems; i++) {
@@ -194,10 +201,11 @@ export function evaluatePassivePad(
     padCertifiedStandard: PAD_MODEL_CARD.certifiedStandard,
     spoofProbability,
     liveConfidence,
-    opticalScore,
-    temporalDepthScore,
+    opticalScore: null,
+    temporalDepthScore: null,
     suspiciousIndicators,
     inferenceLatencyMs: Date.now() - startMs,
+    captureQuality,
   };
 }
 

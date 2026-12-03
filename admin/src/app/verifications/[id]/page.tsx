@@ -36,8 +36,23 @@ interface VerificationDetailResponse {
     verificationId: string;
     userId: string;
     status: string;
+    accountVerificationStatus?: string;
+    activeLivenessStatus?: string;
+    passivePadStatus?: string;
+    adminDecisionStatus?: string;
+    decisionSource?: string;
     manualReviewStatus: string;
-    confidenceScore: number;
+    confidenceScore: number | null;
+    activeTrackingScore?: number | null;
+    confidenceBreakdown?: {
+      mode: string;
+      activeTrackingScore: number;
+      padLiveConfidence: number | null;
+      combinedScore: number | null;
+      weights: Record<string, number>;
+      inputs: Record<string, number | null>;
+      note: string;
+    } | null;
     failedReason: string | null;
     decisionComment: string | null;
     decidedBy: string | null;
@@ -67,15 +82,45 @@ interface VerificationDetailResponse {
     } | null;
     riskIndicators: string[];
     suspiciousIndicators: string[];
+    captureQualityWarnings?: {
+      code: string;
+      explanation: string;
+      count?: number;
+      value?: number;
+    }[];
     telemetrySummary: {
       engine?: string;
       faceDetectionConfidence?: number;
       trackingConsistency?: number;
       temporalConsistency?: number;
+      faceDisappearedCount?: number;
+      multipleFacesCount?: number;
+      captureQuality?: {
+        sharpnessScore?: number | null;
+        lumaStd?: number | null;
+        specularRatio?: number | null;
+        landmarkSpread?: number | null;
+        zDepthRange?: number | null;
+        note?: string;
+      } | null;
       interruptionEvents?: string[];
       consentAcceptedAt?: number;
       evidenceFrameCount?: number;
     } | null;
+  };
+  statusBreakdown?: {
+    accountVerificationStatus: string;
+    activeLivenessStatus: string;
+    passivePadStatus: string;
+    adminDecisionStatus: string;
+    decisionSource: string;
+    userIsVerified: boolean;
+  };
+  evidenceCounts?: {
+    capturedCount: number;
+    retainedCount: number;
+    deletedCount: number;
+    lifecycleState: string;
   };
   riskClassification: {
     riskLevel: string;
@@ -315,6 +360,16 @@ export default function VerificationDetailPage() {
   const user = data?.user;
   const pad = rec?.padResult;
   const cls = data?.riskClassification;
+  const statuses = data?.statusBreakdown;
+  const counts = data?.evidenceCounts;
+  const breakdown = rec?.confidenceBreakdown;
+  const capQual = rec?.telemetrySummary?.captureQuality;
+  const padActuallyRan = Boolean(
+    pad?.padStatus === 'MODEL_AVAILABLE' &&
+      pad?.padModelLoaded &&
+      pad?.liveConfidence !== null &&
+      pad?.liveConfidence !== undefined,
+  );
   const ageEligible = Number(user?.age || 0) >= 18;
 
   return (
@@ -347,55 +402,108 @@ export default function VerificationDetailPage() {
             </div>
           )}
 
-          {/* Section 1 & 10: Verification Overview + Admin Decision Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#f2e8e8] bg-white p-5">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-xl font-bold text-[#1c1515]">
-                  1. Verification Overview — {rec.verificationId}
-                </h1>
-                <span className="rounded-full bg-[#fdf2f2] px-3 py-0.5 text-[11px] font-bold text-[#a91d2e]">
-                  {rec.status}
-                </span>
-                <span className="rounded-full bg-[#f3f4f6] px-3 py-0.5 text-[11px] font-bold text-[#374151]">
-                  {(cls?.riskLevel || 'MANUAL_REVIEW_REQUIRED').replace(/_/g, ' ')}
-                </span>
-              </div>
-              <p className="mt-1 text-xs text-[#6e6262]">
-                Review Status: <b>{rec.manualReviewStatus}</b> · Confidence Score: <b>{rec.confidenceScore}</b> ·
-                Created: {new Date(rec.createdAt).toLocaleString()}
-              </p>
-              {rec.decisionComment && (
-                <p className="mt-1 text-xs text-[#1c1515]">
-                  <b>Latest Decision:</b> {rec.decidedBy || 'Reviewer'} · Comment: {rec.decisionComment}
+          {/* Section 1 & 10: Verification Overview + Orthogonal 4-Status Separation */}
+          <div className="space-y-4 rounded-2xl border border-[#f2e8e8] bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-xl font-bold text-[#1c1515]">
+                    1. Verification Overview — {rec.verificationId}
+                  </h1>
+                  <span className="rounded-full bg-[#f3f4f6] px-3 py-0.5 text-[11px] font-bold text-[#374151]">
+                    {(cls?.riskLevel || 'MANUAL_REVIEW_REQUIRED').replace(/_/g, ' ')}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-[#6e6262]">
+                  Created: {new Date(rec.createdAt).toLocaleString()} · Updated:{' '}
+                  {new Date(rec.updatedAt).toLocaleString()}
                 </p>
+                {rec.decisionComment && (
+                  <p className="mt-1 text-xs text-[#1c1515]">
+                    <b>Latest Reviewer Decision ({statuses?.decisionSource || 'HUMAN_ADMIN'}):</b>{' '}
+                    {rec.decidedBy || 'Reviewer'} — {rec.decisionComment}
+                  </p>
+                )}
+              </div>
+
+              {canDecide && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    disabled={busy}
+                    onClick={() => openModal('request_reverification')}
+                    className="rounded-full border border-[#eadddd] px-4 py-1.5 text-xs font-semibold hover:border-[#a91d2e]"
+                  >
+                    Request Re-verification
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() => openModal('reject')}
+                    className="rounded-full bg-[#dc2626] px-4 py-1.5 text-xs font-bold text-white"
+                  >
+                    Reject
+                  </button>
+                  <button
+                    disabled={busy || !ageEligible}
+                    title={!ageEligible ? 'Approval blocked: declared age below 18' : 'Approve via human decision & delete temporary frames'}
+                    onClick={() => openModal('approve')}
+                    className="rounded-full bg-[#107a4d] px-4 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    Approve (Human Decision)
+                  </button>
+                </div>
               )}
             </div>
 
-            {canDecide && (
-              <div className="flex flex-wrap gap-2">
-                <button
-                  disabled={busy}
-                  onClick={() => openModal('request_reverification')}
-                  className="rounded-full border border-[#eadddd] px-4 py-1.5 text-xs font-semibold hover:border-[#a91d2e]"
-                >
-                  Request Re-verification
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() => openModal('reject')}
-                  className="rounded-full bg-[#dc2626] px-4 py-1.5 text-xs font-bold text-white"
-                >
-                  Reject
-                </button>
-                <button
-                  disabled={busy || !ageEligible}
-                  title={!ageEligible ? 'Approval blocked: declared age below 18' : 'Approve and delete temporary frames'}
-                  onClick={() => openModal('approve')}
-                  className="rounded-full bg-[#107a4d] px-4 py-1.5 text-xs font-bold text-white disabled:opacity-50"
-                >
-                  Approve
-                </button>
+            {/* 4 Explicitly Separated Verification Statuses */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+              <div className="rounded-xl border border-[#f2e8e8] bg-[#fdf9f8] p-3">
+                <div className="text-[10px] font-bold uppercase text-[#6e6262]">Account Verification</div>
+                <div className="mt-1 font-bold text-[#1c1515]">
+                  {statuses?.accountVerificationStatus || rec.accountVerificationStatus || rec.status}
+                </div>
+                <div className="text-[10px] text-[#6e6262]">
+                  User Badge: {user?.isVerified ? 'Verified' : 'Unverified'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#f2e8e8] bg-[#fdf9f8] p-3">
+                <div className="text-[10px] font-bold uppercase text-[#6e6262]">Active Liveness</div>
+                <div className="mt-1 font-bold text-[#1c1515]">
+                  {statuses?.activeLivenessStatus || rec.activeLivenessStatus || 'PASSED'}
+                </div>
+                <div className="text-[10px] text-[#6e6262]">
+                  Tracking Score (non-PAD): <b>{rec.activeTrackingScore ?? breakdown?.activeTrackingScore ?? '-'}</b>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#f2e8e8] bg-[#fdf9f8] p-3">
+                <div className="text-[10px] font-bold uppercase text-[#6e6262]">Passive PAD Execution</div>
+                <div className="mt-1 font-mono font-bold text-[#3730a3]">
+                  {statuses?.passivePadStatus || rec.passivePadStatus || pad?.padStatus || 'MODEL_UNAVAILABLE'}
+                </div>
+                <div className="text-[10px] text-[#6e6262]">
+                  PAD Live Confidence:{' '}
+                  {padActuallyRan ? `${Math.round(Number(pad?.liveConfidence) * 100)}%` : 'N/A (not executed)'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#f2e8e8] bg-[#fdf9f8] p-3">
+                <div className="text-[10px] font-bold uppercase text-[#6e6262]">Admin / Pipeline Decision</div>
+                <div className="mt-1 font-bold text-[#1c1515]">
+                  {(statuses?.adminDecisionStatus || rec.adminDecisionStatus || rec.manualReviewStatus).replace(/_/g, ' ')}
+                </div>
+                <div className="text-[10px] text-[#6e6262]">
+                  Source: {statuses?.decisionSource || rec.decisionSource || 'NONE'}
+                </div>
+              </div>
+            </div>
+
+            {breakdown && (
+              <div className="rounded-xl border border-[#eadddd] bg-[#fffaf9] p-3 text-[11px] text-[#1c1515]">
+                <b>Score Audit ({breakdown.mode}):</b> {breakdown.note}{' '}
+                <span className="font-mono text-[#6e6262]">
+                  (Inputs: face={breakdown.inputs?.faceDetectionConfidence ?? '-'}, track={breakdown.inputs?.trackingConsistency ?? '-'}, challenges={breakdown.inputs?.challengeCompletionRate ?? '-'}, PAD={breakdown.padLiveConfidence ?? 'null'})
+                </span>
               </div>
             )}
           </div>
@@ -445,34 +553,31 @@ export default function VerificationDetailPage() {
             <div className="rounded-2xl border border-[#f2e8e8] bg-white p-5 text-xs space-y-2">
               <h2 className="text-sm font-bold text-[#1c1515]">4. Passive Anti-Spoofing (PAD) Results</h2>
               <div className="flex justify-between py-1">
-                <span>PAD Execution Status</span>
-                <b className="font-mono">{cls?.padStatus || pad?.padStatus || 'NOT_RUN'}</b>
+                <span>Passive PAD Status</span>
+                <b className="font-mono">{statuses?.passivePadStatus || pad?.padStatus || 'MODEL_UNAVAILABLE'}</b>
               </div>
-              {pad?.padStatus === 'MODEL_AVAILABLE' && pad.padModelLoaded ? (
+              <div className="flex justify-between py-1">
+                <span>Model Weights Loaded</span>
+                <b>{pad?.padModelLoaded ? 'YES' : 'NO'}</b>
+              </div>
+              {padActuallyRan ? (
                 <>
                   <div className="flex justify-between py-1">
-                    <span>Genuine Live Confidence</span>
-                    <b>{pad.liveConfidence !== null && pad.liveConfidence !== undefined ? `${Math.round(pad.liveConfidence * 100)}%` : 'N/A'}</b>
+                    <span>PAD Live Confidence</span>
+                    <b>{`${Math.round(Number(pad?.liveConfidence) * 100)}%`}</b>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span>Spoof Probability</span>
-                    <b>{pad.spoofProbability !== null && pad.spoofProbability !== undefined ? `${Math.round(pad.spoofProbability * 100)}%` : 'N/A'}</b>
+                    <span>PAD Spoof Probability</span>
+                    <b>{pad?.spoofProbability !== null && pad?.spoofProbability !== undefined ? `${Math.round(pad.spoofProbability * 100)}%` : 'N/A'}</b>
                   </div>
                 </>
               ) : (
                 <div className="rounded-xl bg-[#e0e7ff]/50 p-3 text-[#3730a3]">
-                  Calibrated passive PAD TFLite model did not run ({cls?.padStatus || 'MODEL_UNAVAILABLE'}).
-                  Live/spoof confidence percentages are intentionally omitted (never fabricated); reviewer inspection is required.
+                  Passive PAD TFLite model did not execute (<b>{statuses?.passivePadStatus || pad?.padStatus || 'MODEL_UNAVAILABLE'}</b>).
+                  No `.tflite` weights were active on-device (`PAD_TFLITE_MODEL_URL` unconfigured).
+                  PAD live/spoof scores are intentionally <b>N/A</b> and NEVER inferred from active challenges or human approval.
                 </div>
               )}
-              <div className="flex justify-between py-1">
-                <span>Optical Texture Score</span>
-                <b>{pad?.opticalScore ?? '-'}</b>
-              </div>
-              <div className="flex justify-between py-1">
-                <span>Depth / Parallax Score</span>
-                <b>{pad?.temporalDepthScore ?? '-'}</b>
-              </div>
             </div>
           </div>
 
@@ -481,10 +586,10 @@ export default function VerificationDetailPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-[#1c1515]">
-                  5. Three Verification Evidence Images ({data.evidenceFrames.length})
+                  5. Verification Evidence Vault — Retained Active: {counts?.retainedCount ?? 0} · Originally Captured: {counts?.capturedCount ?? data.evidenceFrames.length}
                 </h2>
                 <p className="text-xs text-[#6e6262]">
-                  Encrypted at rest (AES-256-GCM), private access only, auto-deleted on approval.
+                  Vault state: <b>{(counts?.lifecycleState || 'NONE').replace(/_/g, ' ')}</b> · Encrypted at rest (AES-256-GCM), auto-purged upon approval.
                 </p>
               </div>
               {rec.retentionUntil && (
@@ -515,10 +620,20 @@ export default function VerificationDetailPage() {
           {/* 6. Suspicious Indicators + 7. Technical Model Information */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <div className="rounded-2xl border border-[#f2e8e8] bg-white p-5 text-xs space-y-2">
-              <h2 className="text-sm font-bold text-[#1c1515]">6. Suspicious Indicators & Risk Classification</h2>
+              <h2 className="text-sm font-bold text-[#1c1515]">6. Capture Quality Warnings & Risk Classification</h2>
               <div>
                 Classification: <b>{(cls?.riskLevel || 'MANUAL_REVIEW_REQUIRED').replace(/_/g, ' ')}</b>
               </div>
+              {(rec.captureQualityWarnings?.length || 0) > 0 && (
+                <div className="space-y-1.5">
+                  {rec.captureQualityWarnings!.map((w, idx) => (
+                    <div key={`${w.code}_${idx}`} className="rounded-xl bg-[#fef3c7]/60 p-2.5">
+                      <div className="font-bold text-[#b45309]">{w.code}</div>
+                      <div className="text-[#6e6262]">{w.explanation}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
               {(cls?.riskReasons || []).length === 0 ? (
                 <div className="rounded-xl bg-[#d9fbe8]/40 p-3 text-[#107a4d]">
                   No fraud or presentation-attack indicators detected.
@@ -541,13 +656,25 @@ export default function VerificationDetailPage() {
             </div>
 
             <div className="rounded-2xl border border-[#f2e8e8] bg-white p-5 text-xs space-y-1.5">
-              <h2 className="text-sm font-bold text-[#1c1515]">7. Technical Model & Telemetry Info</h2>
+              <h2 className="text-sm font-bold text-[#1c1515]">7. Technical Model & Capture-Quality Telemetry (Non-PAD)</h2>
               <div>Active Liveness Engine: <b>{rec.telemetrySummary?.engine || 'mediapipe'}</b></div>
-              <div>PAD Model Card: <b>{pad?.padModelName || 'None active (manual review mode)'}</b></div>
+              <div>PAD Model Card: <b>{pad?.padModelName || 'None active'}</b></div>
               <div>PAD License: <b>{pad?.padModelLicense || '-'}</b></div>
               <div>Face Detection Confidence: <b>{rec.telemetrySummary?.faceDetectionConfidence ?? '-'}</b></div>
               <div>Tracking Consistency: <b>{rec.telemetrySummary?.trackingConsistency ?? '-'}</b></div>
               <div>Temporal Consistency: <b>{rec.telemetrySummary?.temporalConsistency ?? '-'}</b></div>
+              <div>
+                Face Disappeared Count: <b>{rec.telemetrySummary?.faceDisappearedCount ?? 0}</b> · Multiple Faces Count: <b>{rec.telemetrySummary?.multipleFacesCount ?? 0}</b>
+              </div>
+              {capQual ? (
+                <div className="mt-2 rounded-lg bg-[#fdf9f8] p-2 text-[11px] text-[#6e6262]">
+                  <b>Camera Telemetry Heuristic (NOT PAD):</b> sharpness={capQual.sharpnessScore ?? '-'}, lumaStd={capQual.lumaStd ?? '-'}, specular={capQual.specularRatio ?? '-'}, noseSpread={capQual.landmarkSpread ?? '-'}, zRange={capQual.zDepthRange ?? '-'}
+                </div>
+              ) : pad?.opticalScore !== null && pad?.opticalScore !== undefined ? (
+                <div className="mt-2 rounded-lg bg-[#fef3c7]/40 p-2 text-[11px] text-[#6e6262]">
+                  <b>Legacy Non-PAD Frame Telemetry (Y-plane heuristic, NOT PAD):</b> opticalScore={pad.opticalScore}, temporalDepthScore={pad.temporalDepthScore ?? '-'}
+                </div>
+              ) : null}
               <div>Interruptions: <b>{(rec.telemetrySummary?.interruptionEvents || []).join(', ') || 'None'}</b></div>
             </div>
           </div>

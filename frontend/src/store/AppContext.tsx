@@ -113,7 +113,8 @@ interface AppContextValue {
     status: VerificationDecisionState;
     manualReviewStatus: string;
     failedReason: string | null;
-    confidenceScore: number;
+    confidenceScore: number | null;
+    activeTrackingScore?: number | null;
     retryCount: number;
     maxRetries: number;
   }>;

@@ -81,6 +81,15 @@ export type PadStatus =
   | 'NOT_RUN'
   | 'INFERENCE_FAILED';
 
+export interface CaptureQualityTelemetry {
+  sharpnessScore: number | null;
+  lumaStd: number | null;
+  specularRatio: number | null;
+  landmarkSpread: number | null;
+  zDepthRange: number | null;
+  note: string;
+}
+
 export interface PadEvaluationResult {
   padStatus: PadStatus;
   padModelLoaded: boolean;
@@ -89,10 +98,11 @@ export interface PadEvaluationResult {
   padCertifiedStandard: string;
   spoofProbability: number | null;
   liveConfidence: number | null;
-  opticalScore: number | null;
-  temporalDepthScore: number | null;
+  opticalScore: null;
+  temporalDepthScore: null;
   suspiciousIndicators: string[];
   inferenceLatencyMs: number | null;
+  captureQuality?: CaptureQualityTelemetry;
 }
 
 export interface VerificationEvidenceFrameCapture {
@@ -111,8 +121,11 @@ export interface VerificationEvidencePayload {
   faceDetectionConfidence: number;
   trackingConsistency: number;
   temporalConsistency: number;
+  faceDisappearedCount?: number;
+  multipleFacesCount?: number;
   challengeResults: ChallengeExecutionResult[];
   padResult: PadEvaluationResult;
+  captureQuality?: CaptureQualityTelemetry;
   evidenceFrames?: VerificationEvidenceFrameCapture[];
   interruptionEvents: string[];
   suspiciousIndicators: string[];

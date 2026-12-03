@@ -955,22 +955,33 @@ class PgStore {
     await this.init();
     await this.getPool().query(
       `INSERT INTO verification_sessions (
-        id, user_id, nonce, status, challenges, active_challenge_results, pad_result,
-        confidence_score, risk_indicators, suspicious_indicators, failed_reason,
+        id, user_id, nonce, status,
+        account_verification_status, active_liveness_status, passive_pad_status, admin_decision_status, decision_source,
+        challenges, active_challenge_results, pad_result,
+        confidence_score, active_tracking_score, confidence_breakdown,
+        risk_indicators, suspicious_indicators, capture_quality_warnings, failed_reason,
         retry_count, manual_review_status, nonce_consumed,
         evidence_frames, telemetry_summary, decision_comment, decided_by, decided_at,
         retention_reason, retention_until, retention_by, retention_at,
         expires_at, created_at, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)
       ON CONFLICT (id) DO UPDATE SET
         nonce = EXCLUDED.nonce,
         status = EXCLUDED.status,
+        account_verification_status = EXCLUDED.account_verification_status,
+        active_liveness_status = EXCLUDED.active_liveness_status,
+        passive_pad_status = EXCLUDED.passive_pad_status,
+        admin_decision_status = EXCLUDED.admin_decision_status,
+        decision_source = EXCLUDED.decision_source,
         challenges = EXCLUDED.challenges,
         active_challenge_results = EXCLUDED.active_challenge_results,
         pad_result = EXCLUDED.pad_result,
         confidence_score = EXCLUDED.confidence_score,
+        active_tracking_score = EXCLUDED.active_tracking_score,
+        confidence_breakdown = EXCLUDED.confidence_breakdown,
         risk_indicators = EXCLUDED.risk_indicators,
         suspicious_indicators = EXCLUDED.suspicious_indicators,
+        capture_quality_warnings = EXCLUDED.capture_quality_warnings,
         failed_reason = EXCLUDED.failed_reason,
         retry_count = EXCLUDED.retry_count,
         manual_review_status = EXCLUDED.manual_review_status,
@@ -991,12 +1002,24 @@ class PgStore {
         entry.userId,
         entry.nonce,
         entry.status,
+        entry.accountVerificationStatus || null,
+        entry.activeLivenessStatus || null,
+        entry.passivePadStatus || null,
+        entry.adminDecisionStatus || null,
+        entry.decisionSource || null,
         JSON.stringify(entry.challenges || []),
         JSON.stringify(entry.activeChallengeResults || []),
         entry.padResult ? JSON.stringify(entry.padResult) : null,
-        Number(entry.confidenceScore || 0),
+        entry.confidenceScore !== null && entry.confidenceScore !== undefined
+          ? Number(entry.confidenceScore)
+          : null,
+        entry.activeTrackingScore !== null && entry.activeTrackingScore !== undefined
+          ? Number(entry.activeTrackingScore)
+          : null,
+        entry.confidenceBreakdown ? JSON.stringify(entry.confidenceBreakdown) : null,
         JSON.stringify(entry.riskIndicators || []),
         JSON.stringify(entry.suspiciousIndicators || []),
+        JSON.stringify(entry.captureQualityWarnings || []),
         entry.failedReason || null,
         Number(entry.retryCount || 0),
         entry.manualReviewStatus || 'none',
@@ -1156,15 +1179,31 @@ function mapVerificationRow(r) {
     userId: r.user_id,
     nonce: r.nonce,
     status: r.status,
+    accountVerificationStatus: r.account_verification_status || null,
+    activeLivenessStatus: r.active_liveness_status || null,
+    passivePadStatus: r.passive_pad_status || null,
+    adminDecisionStatus: r.admin_decision_status || null,
+    decisionSource: r.decision_source || null,
     challenges: Array.isArray(r.challenges) ? r.challenges : [],
     activeChallengeResults: Array.isArray(r.active_challenge_results)
       ? r.active_challenge_results
       : [],
     padResult: r.pad_result || null,
-    confidenceScore: Number(r.confidence_score || 0),
+    confidenceScore:
+      r.confidence_score !== null && r.confidence_score !== undefined
+        ? Number(r.confidence_score)
+        : null,
+    activeTrackingScore:
+      r.active_tracking_score !== null && r.active_tracking_score !== undefined
+        ? Number(r.active_tracking_score)
+        : null,
+    confidenceBreakdown: r.confidence_breakdown || null,
     riskIndicators: Array.isArray(r.risk_indicators) ? r.risk_indicators : [],
     suspiciousIndicators: Array.isArray(r.suspicious_indicators)
       ? r.suspicious_indicators
+      : [],
+    captureQualityWarnings: Array.isArray(r.capture_quality_warnings)
+      ? r.capture_quality_warnings
       : [],
     failedReason: r.failed_reason || null,
     retryCount: Number(r.retry_count || 0),

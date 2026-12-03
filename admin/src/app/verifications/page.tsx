@@ -15,11 +15,22 @@ interface VerifRecord {
   declaredAge: number | null;
   declaredGender: string | null;
   status: string;
+  accountVerificationStatus?: string;
+  activeLivenessStatus?: string;
+  passivePadStatus?: string;
+  adminDecisionStatus?: string;
+  decisionSource?: string;
   retryCount: number;
-  confidenceScore: number;
+  confidenceScore: number | null;
+  activeTrackingScore?: number | null;
   padStatus?: string;
   riskLevel?: string;
   evidenceFrameCount?: number;
+  capturedEvidenceCount?: number;
+  retainedEvidenceCount?: number;
+  deletedEvidenceCount?: number;
+  evidenceLifecycleState?: string;
+  captureQualityWarnings?: { code: string; explanation: string; count?: number }[];
   riskIndicators: string[];
   padResult: { padModelLoaded?: boolean; liveConfidence?: number | null } | null;
   decisionComment?: string | null;
@@ -39,6 +50,23 @@ function riskBadgeStyle(level?: string): string {
       return 'bg-[#e0e7ff] text-[#3730a3]';
     default:
       return 'bg-[#f3f4f6] text-[#374151]';
+  }
+}
+
+function padStatusBadgeStyle(padStatus?: string): string {
+  switch (padStatus) {
+    case 'PASSED':
+      return 'bg-[#d9fbe8] text-[#107a4d]';
+    case 'FAILED':
+      return 'bg-[#fee2e2] text-[#dc2626]';
+    case 'BORDERLINE':
+      return 'bg-[#fef3c7] text-[#d97706]';
+    case 'INFERENCE_FAILED':
+      return 'bg-[#fee2e2] text-[#b91c1c]';
+    case 'MODEL_UNAVAILABLE':
+    case 'NOT_RUN':
+    default:
+      return 'bg-[#e0e7ff] text-[#3730a3]';
   }
 }
 
@@ -70,17 +98,17 @@ export default function VerificationsPage() {
           Face Verification & Anti-Spoofing (PAD)
         </h1>
         <p className="text-xs text-[#6e6262]">
-          Review active liveness challenges, honest passive PAD status, calibrated risk classification, and 3 encrypted evidence frames
+          Strictly separates Account Status, Active Liveness, Passive PAD Execution Status, and Human Admin Decisions — never treats missing PAD weights as passed.
         </p>
       </div>
 
       <div className="mb-4 flex flex-wrap gap-2">
         {[
           { key: 'ALL', label: 'All' },
-          { key: 'MANUAL_REVIEW', label: 'Manual Review' },
-          { key: 'FAILED', label: 'Failed' },
+          { key: 'MANUAL_REVIEW', label: 'Pending Review' },
+          { key: 'FAILED', label: 'Failed / Rejected' },
           { key: 'RETRY_REQUIRED', label: 'Retry Required' },
-          { key: 'VERIFIED', label: 'Verified' },
+          { key: 'VERIFIED', label: 'Account Verified' },
           { key: 'HIGH_RISK', label: 'High-Risk Only' },
         ].map((t) => (
           <button
@@ -109,11 +137,11 @@ export default function VerificationsPage() {
             <tr>
               <th className="px-4 py-3">Verification ID</th>
               <th className="px-4 py-3">User (ID & Email)</th>
-              <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3">PAD Status</th>
-              <th className="px-4 py-3">Risk Classification</th>
-              <th className="px-4 py-3">Frames</th>
-              <th className="px-4 py-3">Retries</th>
+              <th className="px-4 py-3">Account / Decision</th>
+              <th className="px-4 py-3">Active Liveness</th>
+              <th className="px-4 py-3">Passive PAD Status</th>
+              <th className="px-4 py-3">Risk & Warnings</th>
+              <th className="px-4 py-3">Evidence (Retained / Captured)</th>
               <th className="px-4 py-3">Updated</th>
               <th className="px-4 py-3">Action</th>
             </tr>
@@ -132,53 +160,93 @@ export default function VerificationsPage() {
                 </td>
               </tr>
             ) : (
-              data.records.map((r) => (
-                <tr key={r.verificationId} className="hover:bg-[#fdf9f8]">
-                  <td className="px-4 py-3 font-mono font-bold">{r.verificationId}</td>
-                  <td className="px-4 py-3">
-                    <div className="font-semibold text-[#1c1515]">{r.userLabel}</div>
-                    <div className="text-[11px] text-[#6e6262]">
-                      ID: {r.userId} · {r.declaredAge ?? '-'} yrs · {r.declaredGender || '-'}
-                    </div>
-                    {r.decidedBy && (
-                      <div className="text-[10px] text-[#107a4d]">
-                        Reviewed by {r.decidedBy}: {r.decisionComment || '-'}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 font-bold">{r.status}</td>
-                  <td className="px-4 py-3">
-                    <span className="font-mono text-[11px]">
-                      {r.padStatus || (r.padResult?.padModelLoaded ? 'MODEL_AVAILABLE' : 'MODEL_UNAVAILABLE')}
-                    </span>
-                    {r.padResult?.padModelLoaded && r.padResult.liveConfidence !== null && r.padResult.liveConfidence !== undefined ? (
+              data.records.map((r) => {
+                const captured = r.capturedEvidenceCount ?? r.evidenceFrameCount ?? 0;
+                const retained = r.retainedEvidenceCount ?? 0;
+                return (
+                  <tr key={r.verificationId} className="hover:bg-[#fdf9f8]">
+                    <td className="px-4 py-3 font-mono font-bold">{r.verificationId}</td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-[#1c1515]">{r.userLabel}</div>
                       <div className="text-[11px] text-[#6e6262]">
-                        Live: {Math.round(r.padResult.liveConfidence * 100)}%
+                        ID: {r.userId} · {r.declaredAge ?? '-'} yrs · {r.declaredGender || '-'}
                       </div>
-                    ) : null}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-bold ${riskBadgeStyle(
-                        r.riskLevel,
-                      )}`}
-                    >
-                      {formatRiskLabel(r.riskLevel)}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3">{r.evidenceFrameCount ?? 0} / 3</td>
-                  <td className="px-4 py-3">{r.retryCount}</td>
-                  <td className="px-4 py-3">{new Date(r.timestamp).toLocaleString()}</td>
-                  <td className="px-4 py-3">
-                    <Link
-                      href={`/verifications/${r.verificationId}`}
-                      className="font-bold text-[#a91d2e] hover:underline"
-                    >
-                      Inspect
-                    </Link>
-                  </td>
-                </tr>
-              ))
+                      {r.decidedBy && (
+                        <div className="text-[10px] text-[#107a4d]">
+                          Reviewer ({r.decidedBy}): {r.decisionComment || '-'}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 space-y-1">
+                      <div className="font-bold text-[#1c1515]">
+                        {r.accountVerificationStatus || r.status}
+                      </div>
+                      <div className="text-[10px] font-semibold text-[#6e6262]">
+                        Decision: {(r.adminDecisionStatus || 'PENDING_REVIEW').replace(/_/g, ' ')}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold">
+                        {(r.activeLivenessStatus || 'PASSED').replace(/_/g, ' ')}
+                      </div>
+                      {r.activeTrackingScore !== null && r.activeTrackingScore !== undefined && (
+                        <div className="text-[10px] text-[#6e6262]">
+                          Tracking: {r.activeTrackingScore} (non-PAD)
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 space-y-1">
+                      <span
+                        className={`inline-block rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold ${padStatusBadgeStyle(
+                          r.passivePadStatus,
+                        )}`}
+                      >
+                        {r.passivePadStatus || r.padStatus || 'MODEL_UNAVAILABLE'}
+                      </span>
+                      {r.padResult?.padModelLoaded &&
+                      r.padResult.liveConfidence !== null &&
+                      r.padResult.liveConfidence !== undefined ? (
+                        <div className="text-[11px] text-[#6e6262]">
+                          PAD Live: {Math.round(r.padResult.liveConfidence * 100)}%
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-[#6e6262]">No PAD score</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 space-y-1">
+                      <span
+                        className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-bold ${riskBadgeStyle(
+                          r.riskLevel,
+                        )}`}
+                      >
+                        {formatRiskLabel(r.riskLevel)}
+                      </span>
+                      {(r.captureQualityWarnings?.length || 0) > 0 && (
+                        <div className="text-[10px] text-[#d97706]">
+                          {r.captureQualityWarnings!.map((w) => w.code).join(', ')}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-[#1c1515]">
+                        {retained} active / {captured} captured
+                      </div>
+                      <div className="text-[10px] text-[#6e6262]">
+                        {(r.evidenceLifecycleState || 'NONE').replace(/_/g, ' ')}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">{new Date(r.timestamp).toLocaleString()}</td>
+                    <td className="px-4 py-3">
+                      <Link
+                        href={`/verifications/${r.verificationId}`}
+                        className="font-bold text-[#a91d2e] hover:underline"
+                      >
+                        Inspect
+                      </Link>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

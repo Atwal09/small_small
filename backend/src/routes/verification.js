@@ -6,6 +6,11 @@ const { toPublicUser } = require('../serializers');
 const { emitToUser, emitToAdmins } = require('../realtime');
 const { checkRateLimit } = require('../services/redis');
 const { storeEncryptedFrame } = require('../services/evidenceVault');
+const {
+  computeCaptureQualityWarnings,
+  computeConfidenceBreakdown,
+  deriveVerificationStatuses,
+} = require('../services/verificationAudit');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
@@ -39,8 +44,13 @@ const RISK_EXPLANATIONS = {
     'Calibrated passive anti-spoofing model scored the presentation below the live-person threshold.',
   PAD_INFERENCE_FAILED:
     'On-device passive anti-spoofing model failed to execute cleanly; queued for manual verification review.',
+  REPLAY_NONCE_CONSUMED: 'Replay attack suspected.',
   LOW_TRACKING_CONSISTENCY:
-    'Face tracking was interrupted repeatedly or obscured across challenge stages.',
+    'Face tracking consistency fell below the threshold or had repeated interruptions during active challenges.',
+  REPEATED_FACE_DISAPPEARED:
+    'Face disappeared repeatedly during active liveness challenges; verify stability carefully.',
+  MULTIPLE_FACES_DETECTED:
+    'More than one face was detected during verification.',
 };
 
 function generateRandomizedChallenges() {
@@ -121,6 +131,11 @@ router.post(
       userId: req.user.id,
       nonce,
       status: 'FACE_DETECTION',
+      accountVerificationStatus: 'UNVERIFIED',
+      activeLivenessStatus: 'NOT_STARTED',
+      passivePadStatus: 'NOT_RUN',
+      adminDecisionStatus: 'NONE',
+      decisionSource: 'NONE',
       challenges,
       activeChallengeResults: [],
       padResult: {
@@ -128,12 +143,17 @@ router.post(
         padModelLoaded: false,
         liveConfidence: null,
         spoofProbability: null,
+        opticalScore: null,
+        temporalDepthScore: null,
         suspiciousIndicators: [],
         riskLevel: 'MANUAL_REVIEW_REQUIRED',
       },
-      confidenceScore: 0,
+      confidenceScore: null,
+      activeTrackingScore: null,
+      confidenceBreakdown: null,
       riskIndicators: [],
       suspiciousIndicators: [],
+      captureQualityWarnings: [],
       evidenceFrames: [],
       telemetrySummary: null,
       failedReason: null,
@@ -193,7 +213,30 @@ router.post(
       nonce: nextNonce,
       nonceConsumed: false,
       status: 'FACE_DETECTION',
+      accountVerificationStatus: 'UNVERIFIED',
+      activeLivenessStatus: 'NOT_STARTED',
+      passivePadStatus: 'NOT_RUN',
+      adminDecisionStatus: 'NONE',
+      decisionSource: 'NONE',
       challenges,
+      activeChallengeResults: [],
+      padResult: {
+        padStatus: 'NOT_RUN',
+        padModelLoaded: false,
+        liveConfidence: null,
+        spoofProbability: null,
+        opticalScore: null,
+        temporalDepthScore: null,
+        suspiciousIndicators: [],
+        riskLevel: 'MANUAL_REVIEW_REQUIRED',
+      },
+      confidenceScore: null,
+      activeTrackingScore: null,
+      confidenceBreakdown: null,
+      riskIndicators: [],
+      suspiciousIndicators: [],
+      captureQualityWarnings: [],
+      manualReviewStatus: 'none',
       retryCount: nextRetry,
       failedReason: null,
       expiresAt: now + SESSION_TTL_MS,
@@ -338,6 +381,33 @@ router.post(
     const faceConf = Math.max(0, Math.min(1, Number(body.faceDetectionConfidence || 0)));
     const trackCons = Math.max(0, Math.min(1, Number(body.trackingConsistency || 0)));
     const tempCons = Math.max(0, Math.min(1, Number(body.temporalConsistency || 0)));
+    const challengePassRate =
+      record.challenges.length > 0 ? completedCount / record.challenges.length : 0;
+
+    const interruptionEvents = Array.isArray(body.interruptionEvents)
+      ? body.interruptionEvents.slice(0, 30)
+      : [];
+    const telemetryCaptureQuality = body.captureQuality || rawPad.captureQuality || null;
+    const partialTelemetrySummary = {
+      engine: body.engine === 'mediapipe' ? 'mediapipe' : 'mlkit',
+      faceDetectionConfidence: faceConf,
+      trackingConsistency: trackCons,
+      temporalConsistency: tempCons,
+      faceDisappearedCount:
+        typeof body.faceDisappearedCount === 'number' ? body.faceDisappearedCount : undefined,
+      multipleFacesCount:
+        typeof body.multipleFacesCount === 'number' ? body.multipleFacesCount : undefined,
+      interruptionEvents,
+      captureQuality: telemetryCaptureQuality,
+      consentAcceptedAt: Number(body.consentAcceptedAt),
+    };
+
+    const qualityAnalysis = computeCaptureQualityWarnings({
+      telemetrySummary: partialTelemetrySummary,
+      interruptionEvents,
+      suspiciousIndicators: Array.from(suspiciousIndicators),
+      trackingConsistency: trackCons,
+    });
 
     const riskIndicators = [];
     if (suspiciousIndicators.has('STATIC_OR_FROZEN_FRAME_PRESENTATION')) {
@@ -348,6 +418,15 @@ router.post(
     }
     if (suspiciousIndicators.has('LOW_3D_DEPTH_PARALLAX')) {
       riskIndicators.push('FLAT_2D_SURFACE_SUSPECTED');
+    }
+    if (qualityAnalysis.faceDisappearedCount >= 3) {
+      riskIndicators.push('REPEATED_FACE_DISAPPEARED');
+    }
+    if (qualityAnalysis.multipleFacesCount >= 1) {
+      riskIndicators.push('MULTIPLE_FACES_DETECTED');
+    }
+    if (trackCons < 0.7) {
+      riskIndicators.push('LOW_TRACKING_CONSISTENCY');
     }
     if (padModelExecuted && padLiveConfidence !== null && padLiveConfidence < 0.45) {
       riskIndicators.push('PAD_SCORE_LOW');
@@ -397,10 +476,16 @@ router.post(
       riskIndicators.includes('PAD_SCORE_LOW')
     ) {
       riskLevel = 'HIGH_RISK';
-    } else if (riskIndicators.includes('POSSIBLE_SCREEN_REPLAY') || riskIndicators.includes('FLAT_2D_SURFACE_SUSPECTED')) {
+    } else if (
+      riskIndicators.includes('POSSIBLE_SCREEN_REPLAY') ||
+      riskIndicators.includes('FLAT_2D_SURFACE_SUSPECTED') ||
+      riskIndicators.includes('LOW_TRACKING_CONSISTENCY') ||
+      riskIndicators.includes('REPEATED_FACE_DISAPPEARED') ||
+      riskIndicators.includes('MULTIPLE_FACES_DETECTED')
+    ) {
       riskLevel = 'MEDIUM_RISK';
     } else if (!padModelExecuted) {
-      riskLevel = inferredPadStatus === 'INFERENCE_FAILED' ? 'MANUAL_REVIEW_REQUIRED' : 'MODEL_UNAVAILABLE';
+      riskLevel = inferredPadStatus === 'INFERENCE_FAILED' ? 'MANUAL_REVIEW_REQUIRED' : inferredPadStatus;
     } else if (padLiveConfidence !== null && padLiveConfidence >= 0.78 && riskIndicators.length === 0) {
       riskLevel = 'LOW_RISK';
     }
@@ -410,6 +495,7 @@ router.post(
       explanation: RISK_EXPLANATIONS[code] || code,
     }));
 
+    // Strictly never emit opticalScore or temporalDepthScore inside PAD result when PAD did not run
     const padResultToStore = {
       padStatus: inferredPadStatus,
       padModelLoaded: padModelExecuted,
@@ -418,44 +504,42 @@ router.post(
       padCertifiedStandard: rawPad.padCertifiedStandard || null,
       liveConfidence: padLiveConfidence,
       spoofProbability: padSpoofProbability,
-      opticalScore: typeof rawPad.opticalScore === 'number' ? rawPad.opticalScore : null,
+      opticalScore:
+        padModelExecuted && typeof rawPad.opticalScore === 'number'
+          ? rawPad.opticalScore
+          : null,
       temporalDepthScore:
-        typeof rawPad.temporalDepthScore === 'number' ? rawPad.temporalDepthScore : null,
+        padModelExecuted && typeof rawPad.temporalDepthScore === 'number'
+          ? rawPad.temporalDepthScore
+          : null,
       inferenceLatencyMs:
-        typeof rawPad.inferenceLatencyMs === 'number' ? rawPad.inferenceLatencyMs : null,
+        padModelExecuted && typeof rawPad.inferenceLatencyMs === 'number'
+          ? rawPad.inferenceLatencyMs
+          : null,
       suspiciousIndicators: Array.from(suspiciousIndicators),
       riskLevel,
       riskReasons,
     };
 
     const telemetrySummary = {
-      engine: body.engine === 'mediapipe' ? 'mediapipe' : 'mlkit',
-      faceDetectionConfidence: faceConf,
-      trackingConsistency: trackCons,
-      temporalConsistency: tempCons,
-      interruptionEvents: Array.isArray(body.interruptionEvents)
-        ? body.interruptionEvents.slice(0, 20)
-        : [],
-      consentAcceptedAt: Number(body.consentAcceptedAt),
+      ...partialTelemetrySummary,
+      faceDisappearedCount: qualityAnalysis.faceDisappearedCount,
+      multipleFacesCount: qualityAnalysis.multipleFacesCount,
       evidenceFrameCount: storedFrameMeta.length,
     };
 
-    // Confidence score reflects only executed models (no fake PAD confidence mixed in when PAD unavailable)
-    const combinedConfidence = padModelExecuted && padLiveConfidence !== null
-      ? Math.round(
-          (0.2 * faceConf +
-            0.2 * trackCons +
-            0.25 * (allChallengesPassed ? 1 : completedCount / Math.max(1, record.challenges.length)) +
-            0.25 * padLiveConfidence +
-            0.1 * tempCons) *
-            1000,
-        ) / 1000
-      : Math.round(
-          (0.35 * faceConf +
-            0.3 * trackCons +
-            0.35 * (allChallengesPassed ? 1 : completedCount / Math.max(1, record.challenges.length))) *
-            1000,
-        ) / 1000;
+    const scoreInfo = computeConfidenceBreakdown({
+      faceDetectionConfidence: faceConf,
+      trackingConsistency: trackCons,
+      challengePassRate,
+      temporalConsistency: tempCons,
+      padExecuted: padModelExecuted,
+      padLiveConfidence,
+    });
+
+    const severeTrackingInterruption =
+      qualityAnalysis.faceDisappearedCount >= 8 ||
+      qualityAnalysis.multipleFacesCount >= 3;
 
     let finalStatus = 'MANUAL_REVIEW';
     let manualReviewStatus = 'pending';
@@ -465,11 +549,12 @@ router.post(
       finalStatus = 'FAILED';
       manualReviewStatus = 'rejected';
       failedReason = 'Eligibility requires declared age of 18 or older.';
-    } else if (!allChallengesPassed || faceConf < 0.55 || tempCons < 0.4) {
+    } else if (!allChallengesPassed || faceConf < 0.55 || tempCons < 0.4 || severeTrackingInterruption) {
       finalStatus = 'RETRY_REQUIRED';
       manualReviewStatus = 'none';
-      failedReason =
-        'Active liveness challenges were incomplete or tracking was interrupted.';
+      failedReason = severeTrackingInterruption
+        ? 'Tracking was repeatedly interrupted (face lost or multiple faces entered). Please retry in steady lighting.'
+        : 'Active liveness challenges were incomplete or tracking was interrupted.';
     } else if (
       riskIndicators.includes('STATIC_OR_FROZEN_FRAME') ||
       (padModelExecuted && padLiveConfidence !== null && padLiveConfidence < 0.45)
@@ -477,7 +562,12 @@ router.post(
       finalStatus = 'FAILED';
       manualReviewStatus = 'pending';
       failedReason = 'Presentation attack suspected during liveness verification.';
-    } else if (padModelExecuted && padLiveConfidence !== null && padLiveConfidence >= 0.78 && riskIndicators.length === 0) {
+    } else if (
+      padModelExecuted &&
+      padLiveConfidence !== null &&
+      padLiveConfidence >= 0.78 &&
+      riskIndicators.length === 0
+    ) {
       finalStatus = 'VERIFIED';
       manualReviewStatus = 'auto_approved';
     } else {
@@ -486,18 +576,36 @@ router.post(
       failedReason =
         inferredPadStatus === 'MODEL_AVAILABLE'
           ? 'Borderline passive anti-spoofing score queued for verification review.'
-          : 'Your ID verification passed active liveness and is queued for reviewer check.';
+          : 'Active liveness passed; passive PAD did not run and session is queued for human reviewer check.';
     }
+
+    const separatedStatuses = deriveVerificationStatuses({
+      status: finalStatus,
+      manualReviewStatus,
+      challenges: record.challenges,
+      activeChallengeResults: challengeResults,
+      padResult: padResultToStore,
+      riskIndicators,
+      telemetrySummary,
+    });
 
     const updatedRecord = await store.saveVerificationSession({
       ...record,
       nonceConsumed: true,
       status: finalStatus,
+      accountVerificationStatus: separatedStatuses.accountVerificationStatus,
+      activeLivenessStatus: separatedStatuses.activeLivenessStatus,
+      passivePadStatus: separatedStatuses.passivePadStatus,
+      adminDecisionStatus: separatedStatuses.adminDecisionStatus,
+      decisionSource: separatedStatuses.decisionSource,
       activeChallengeResults: challengeResults,
       padResult: padResultToStore,
-      confidenceScore: combinedConfidence,
+      confidenceScore: scoreInfo.confidenceScore,
+      activeTrackingScore: scoreInfo.activeTrackingScore,
+      confidenceBreakdown: scoreInfo.confidenceBreakdown,
       riskIndicators,
       suspiciousIndicators: Array.from(suspiciousIndicators),
+      captureQualityWarnings: qualityAnalysis.warnings,
       evidenceFrames: storedFrameMeta,
       telemetrySummary,
       failedReason,
@@ -529,12 +637,19 @@ router.post(
       action: `DECISION_${finalStatus}`,
       reason: failedReason || 'Multi-layer verification evaluated',
       metadata: {
-        confidenceScore: combinedConfidence,
+        accountVerificationStatus: separatedStatuses.accountVerificationStatus,
+        activeLivenessStatus: separatedStatuses.activeLivenessStatus,
+        passivePadStatus: separatedStatuses.passivePadStatus,
+        adminDecisionStatus: separatedStatuses.adminDecisionStatus,
+        decisionSource: separatedStatuses.decisionSource,
+        activeTrackingScore: scoreInfo.activeTrackingScore,
+        confidenceScore: scoreInfo.confidenceScore,
         padStatus: inferredPadStatus,
         padModelLoaded: padModelExecuted,
         liveConfidence: padLiveConfidence,
         riskLevel,
         riskIndicators,
+        captureQualityWarnings: qualityAnalysis.warnings,
         evidenceFrameCount: storedFrameMeta.length,
       },
     });
@@ -554,11 +669,18 @@ router.post(
     res.json({
       verificationId: updatedRecord.id,
       status: finalStatus,
+      accountVerificationStatus: separatedStatuses.accountVerificationStatus,
+      activeLivenessStatus: separatedStatuses.activeLivenessStatus,
+      passivePadStatus: separatedStatuses.passivePadStatus,
+      adminDecisionStatus: separatedStatuses.adminDecisionStatus,
+      decisionSource: separatedStatuses.decisionSource,
       manualReviewStatus,
       failedReason,
       riskLevel,
       padStatus: inferredPadStatus,
-      confidenceScore: combinedConfidence,
+      confidenceScore: scoreInfo.confidenceScore,
+      activeTrackingScore: scoreInfo.activeTrackingScore,
+      confidenceBreakdown: scoreInfo.confidenceBreakdown,
       retryCount: updatedRecord.retryCount,
       maxRetries: MAX_RETRIES,
       user: toPublicUser(updatedUser, updatedUser.id, req),
@@ -576,13 +698,25 @@ router.get(
     if (!record || record.userId !== req.user.id) {
       return res.status(404).json({ error: 'Verification session not found.' });
     }
+    const statuses = deriveVerificationStatuses(record, req.user);
     res.json({
       verificationId: record.id,
       status: record.status,
+      accountVerificationStatus: statuses.accountVerificationStatus,
+      activeLivenessStatus: statuses.activeLivenessStatus,
+      passivePadStatus: statuses.passivePadStatus,
+      adminDecisionStatus: statuses.adminDecisionStatus,
+      decisionSource: statuses.decisionSource,
       manualReviewStatus: record.manualReviewStatus,
       failedReason: record.failedReason,
       riskLevel: record.padResult?.riskLevel || 'MANUAL_REVIEW_REQUIRED',
       padStatus: record.padResult?.padStatus || 'NOT_RUN',
+      confidenceScore: record.confidenceScore ?? null,
+      activeTrackingScore: record.activeTrackingScore ?? null,
+      confidenceBreakdown: record.confidenceBreakdown ?? null,
+      captureQualityWarnings: Array.isArray(record.captureQualityWarnings)
+        ? record.captureQualityWarnings
+        : [],
       retryCount: record.retryCount,
       maxRetries: MAX_RETRIES,
       expiresAt: record.expiresAt,

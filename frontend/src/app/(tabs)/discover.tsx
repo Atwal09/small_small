@@ -204,12 +204,6 @@ export default function DiscoverScreen() {
             accessibilityLabel="Gesture guide"
             size={36}
           />
-          <IconCircleButton
-            icon={<Ionicons name="options-outline" size={20} color={Colors.textPrimary} />}
-            onPress={openFiltersModal}
-            accessibilityLabel="Discovery filters"
-            size={36}
-          />
           <NotificationBellButton />
         </View>
       </View>
