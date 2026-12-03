@@ -5,10 +5,24 @@ const ADMIN_JWT_TTL_MS = 15 * 60 * 1000;
 
 function getAdminSecret() {
   const configured = process.env.ADMIN_JWT_SECRET;
-  if (process.env.NODE_ENV === 'production' && (!configured || configured.length < 16)) {
-    throw new Error('FATAL: ADMIN_JWT_SECRET must be set (>= 16 chars) in production.');
+  if (configured && configured.length >= 16) {
+    return configured;
   }
-  return configured || `${process.env.JWT_SECRET || 'affordating-dev-secret'}:admin`;
+  const baseJwt = process.env.JWT_SECRET;
+  if (
+    baseJwt &&
+    baseJwt !== 'affordating-dev-secret-change-in-production' &&
+    baseJwt.length >= 16
+  ) {
+    return crypto
+      .createHmac('sha256', baseJwt)
+      .update('affordating:admin-jwt:v1')
+      .digest('hex');
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: ADMIN_JWT_SECRET or JWT_SECRET (>= 16 chars) must be set in production.');
+  }
+  return 'affordating-dev-secret:admin';
 }
 
 function base64UrlEncode(input) {

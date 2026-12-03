@@ -11,6 +11,9 @@ function isRedisEnabled() {
 
 function buildRedisOptions(url, overrides = {}) {
   const isTls = String(url || '').startsWith('rediss://');
+  const strictTls =
+    Boolean(process.env.REDIS_CA_CERT || process.env.REDIS_SSL_STRICT === 'true') &&
+    process.env.REDIS_SSL_REJECT_UNAUTHORIZED !== 'false';
   return {
     maxRetriesPerRequest: null,
     enableReadyCheck: true,
@@ -18,7 +21,7 @@ function buildRedisOptions(url, overrides = {}) {
     ...(isTls
       ? {
           tls: {
-            rejectUnauthorized: process.env.REDIS_SSL_REJECT_UNAUTHORIZED === 'false' ? false : true,
+            rejectUnauthorized: strictTls,
             ...(process.env.REDIS_CA_CERT ? { ca: process.env.REDIS_CA_CERT } : {}),
           },
         }
