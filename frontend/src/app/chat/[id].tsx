@@ -80,9 +80,18 @@ export default function ChatConversationScreen() {
   }
 
   const allowance = validateMessageAllowance(conversation);
+  const canSendVerified = Boolean(currentUser.isVerified);
+  const canCompose = canSendVerified && allowance.allowed;
   const remainingFree = allowance.remainingFreeMessages;
 
   const handleSend = async () => {
+    if (!canSendVerified) {
+      Alert.alert(
+        'Verification Pending',
+        'You can like, skip, and rewind profiles while your ID is being reviewed. Messaging unlocks once an admin verifies your account.',
+      );
+      return;
+    }
     const trimmed = draft.trim();
     if (!trimmed || sending) return;
     setSending(true);
@@ -292,27 +301,29 @@ export default function ChatConversationScreen() {
             setDraft(cleaned);
             emitTyping(conversation.participant.id, conversation.id, cleaned.length > 0);
           }}
-          editable={allowance.allowed && !sending}
+          editable={canCompose && !sending}
           maxLength={INPUT_LIMITS.chatMessage}
           placeholder={
-            allowance.allowed
-              ? `Message ${conversation.participant.firstName}...`
-              : 'Free message limit reached for this chat'
+            !canSendVerified
+              ? 'Messaging unlocks after admin verification'
+              : allowance.allowed
+                ? `Message ${conversation.participant.firstName}...`
+                : 'Free message limit reached for this chat'
           }
           placeholderTextColor={Colors.textMuted}
           style={[
             styles.composerInput,
-            !allowance.allowed && styles.composerDisabled,
+            !canCompose && styles.composerDisabled,
           ]}
           returnKeyType="send"
           onSubmitEditing={handleSend}
         />
         <Pressable
           onPress={handleSend}
-          disabled={!allowance.allowed || !draft.trim() || sending}
+          disabled={!canCompose || !draft.trim() || sending}
           style={[
             styles.sendBtn,
-            (!allowance.allowed || !draft.trim() || sending) && {
+            (!canCompose || !draft.trim() || sending) && {
               backgroundColor: Colors.disabled,
             },
           ]}

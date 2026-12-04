@@ -6,6 +6,7 @@ const { toPublicUser, serializeConversation } = require('../serializers');
 const { emitToUser } = require('../realtime');
 const { enqueuePushNotification } = require('../services/jobs');
 const { cacheDelPrefix, cacheGetJson, cacheSetJson } = require('../services/redis');
+const { getAppConfig } = require('../stores/adminStore');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
@@ -90,9 +91,11 @@ router.get(
     const verifiedOnly = req.query.verifiedOnly === 'true';
     const rawIdentities = req.query.identities
       ? String(req.query.identities).split(',').map((s) => s.trim()).filter(Boolean)
-      : Array.isArray(req.user.safetySettings?.showMeIdentities)
+      : !req.query.genderPreference && Array.isArray(req.user.safetySettings?.showMeIdentities)
         ? req.user.safetySettings.showMeIdentities
         : [];
+    const appCfg = await getAppConfig();
+    const showSeedData = appCfg.showSeedData !== false;
     const identityKey = rawIdentities.slice().sort().join('|');
 
     const freeRewindsRemaining =
@@ -100,7 +103,7 @@ router.get(
         ? 999
         : Math.max(0, 3 - Number(req.user.rewindCount || 0));
 
-    const cacheKey = `discover:${meId}:${maxDistanceKm}:${ageMin}:${ageMax}:${intent}:${genderPref}:${verifiedOnly}:${identityKey}`;
+    const cacheKey = `discover:${meId}:${maxDistanceKm}:${ageMin}:${ageMax}:${intent}:${genderPref}:${verifiedOnly}:${identityKey}:${showSeedData}`;
     const cached = await cacheGetJson(cacheKey);
     const canRewind = await store.hasAnyPass(meId);
     if (cached) {
@@ -131,9 +134,11 @@ router.get(
     const myInterests = new Set((req.user.interests || []).map((i) => i.toLowerCase()));
     const myIntents = new Set(req.user.openTo || []);
 
+    const SEED_USER_IDS = new Set(['u_ananya', 'u_kabir', 'u_meera', 'u_rohan']);
     const scored = [];
     for (const u of nearbyUsers) {
       if (u.id === meId) continue;
+      if (!showSeedData && SEED_USER_IDS.has(u.id)) continue;
       if (u.safetySettings?.paused) continue;
       if (u.safetySettings?.accountStatus === 'suspended' || u.safetySettings?.accountStatus === 'deactivated') {
         continue;
@@ -146,28 +151,28 @@ router.get(
       if (verifiedOnly && !u.isVerified) continue;
       if (intent !== 'All' && !(u.openTo || []).includes(intent)) continue;
 
-      if (rawIdentities.length > 0 && !rawIdentities.includes('Everyone')) {
+      const gpNorm = genderPref.toLowerCase().trim();
+      if (rawIdentities.length > 0 && !rawIdentities.some((x) => x.toLowerCase().trim() === 'everyone')) {
         const uG = (u.gender || '').toLowerCase().trim();
         const uSub = (u.subGender || u.safetySettings?.genderIdentityLabel || '').toLowerCase().trim();
         const matchesIdentity = rawIdentities.some((pref) => {
           const p = pref.toLowerCase().trim();
           if (p === 'women' || p === 'woman' || p === 'female') return uG === 'woman' || uG === 'female';
           if (p === 'men' || p === 'man' || p === 'male') return uG === 'man' || uG === 'male';
-          if (p === 'non-binary') return uG === 'non-binary' || (uG !== 'woman' && uG !== 'female' && uG !== 'man' && uG !== 'male');
+          if (p === 'non-binary' || p === 'nonbinary') return uG === 'non-binary' || (uG !== 'woman' && uG !== 'female' && uG !== 'man' && uG !== 'male');
           return uG === p || uSub === p;
         });
         if (!matchesIdentity) continue;
-      } else if (genderPref !== 'Everyone') {
+      } else if (gpNorm !== 'everyone' && gpNorm !== 'all' && gpNorm !== '') {
         const g = (u.gender || '').toLowerCase().trim();
         const sub = (u.subGender || u.safetySettings?.genderIdentityLabel || '').toLowerCase().trim();
         const isFemale = g === 'woman' || g === 'female';
         const isMale = g === 'man' || g === 'male';
-        if (genderPref === 'Women' && !isFemale) continue;
-        if (genderPref === 'Men' && !isMale) continue;
-        if (genderPref === 'Non-binary' && (isFemale || isMale)) continue;
-        if (!['Women', 'Men', 'Non-binary'].includes(genderPref)) {
-          const gp = genderPref.toLowerCase().trim();
-          if (g !== gp && sub !== gp) continue;
+        if ((gpNorm === 'women' || gpNorm === 'woman' || gpNorm === 'female') && !isFemale) continue;
+        if ((gpNorm === 'men' || gpNorm === 'man' || gpNorm === 'male') && !isMale) continue;
+        if ((gpNorm === 'non-binary' || gpNorm === 'nonbinary') && (isFemale || isMale)) continue;
+        if (!['women', 'woman', 'female', 'men', 'man', 'male', 'non-binary', 'nonbinary'].includes(gpNorm)) {
+          if (g !== gpNorm && sub !== gpNorm) continue;
         }
       }
 

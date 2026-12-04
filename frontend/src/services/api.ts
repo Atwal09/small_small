@@ -502,6 +502,7 @@ export const api = {
       category: Hangout['category'];
       maxPeople: number;
       coverImageUrl?: string;
+      eventTimestamp?: number;
     },
   ) =>
     request<{ hangout: Hangout }>('/api/explore/hangouts', {

@@ -52,6 +52,8 @@ function toPublicUser(user, viewerId, req) {
     isVerified: Boolean(user.isVerified),
     ...(isSelf
       ? {
+          onboardingStage: user.onboardingStage,
+          reverificationRequested: Boolean(!user.isVerified && user.onboardingStage === 3),
           rewindCount: Number(user.rewindCount || 0),
           freeRewindsRemaining:
             (user.subscriptionTier || 'free') !== 'free'

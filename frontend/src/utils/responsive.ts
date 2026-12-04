@@ -41,10 +41,10 @@ export function useResponsive(): ResponsiveMetrics {
   const connectionsColumns = isLargeTablet ? 4 : isTablet ? 3 : 2;
   const hangoutColumns = isTablet ? 2 : 1;
 
-  // Keep Discover card proportional without clipping action buttons or tab bar
-  const reservedVerticalSpace = isShortDisplay ? 230 : 260;
-  const maxCardHeight = isTablet ? 560 : 520;
-  const minCardHeight = 320;
+  // Keep Discover card proportional without clipping filter pills, action buttons, or tab bar
+  const reservedVerticalSpace = isShortDisplay ? 285 : 310;
+  const maxCardHeight = isTablet ? 540 : 490;
+  const minCardHeight = 290;
   const discoverCardHeight = Math.max(
     minCardHeight,
     Math.min(maxCardHeight, height - reservedVerticalSpace),

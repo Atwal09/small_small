@@ -194,12 +194,12 @@ export default function SettingsScreen() {
             {currentUser.isVerified ? 'Verified' : 'Not verified'}
           </Text>
         </View>
-        {!currentUser.isVerified && (
+        {currentUser.reverificationRequested && !currentUser.isVerified && (
           <Pressable
             onPress={() => router.push('/onboarding/step3')}
             style={styles.linkRow}
           >
-            <Text style={styles.linkText}>Complete selfie verification →</Text>
+            <Text style={styles.linkText}>Complete requested re-verification →</Text>
           </Pressable>
         )}
       </View>

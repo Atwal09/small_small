@@ -63,6 +63,8 @@ export default function RootLayout() {
           />
           <Stack.Screen name="edit-profile" />
           <Stack.Screen name="message-requests" />
+          <Stack.Screen name="verification-status" />
+          <Stack.Screen name="archives" />
           <Stack.Screen name="blind-date" />
         </Stack>
       </AppProvider>

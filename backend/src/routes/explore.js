@@ -9,6 +9,7 @@ const {
 } = require('../serializers');
 const { enqueuePushNotification } = require('../services/jobs');
 const { emitToUser, emitToAll } = require('../realtime');
+const { getAppConfig } = require('../stores/adminStore');
 const { asyncHandler } = require('../asyncHandler');
 
 const router = express.Router();
@@ -205,10 +206,14 @@ router.get(
     const now = Date.now();
     const category = req.query.category;
     const all = await store.getHangouts();
+    const appCfg = await getAppConfig();
+    const showSeedData = appCfg.showSeedData !== false;
+    const SEED_HOST_IDS = new Set(['u_ananya', 'u_kabir', 'u_meera', 'u_rohan']);
 
     const list = [];
     const archivedHangouts = [];
     for (const h of all) {
+      if (!showSeedData && SEED_HOST_IDS.has(h.hostId)) continue;
       if (await store.isBlockedBetween(meId, h.hostId)) continue;
       if (category && category !== 'All plans' && h.category !== category) continue;
       const expiresAt = h.expiresAt || Number(h.createdAt) + 48 * 3600 * 1000;
@@ -244,6 +249,7 @@ router.post(
       maxPeople,
       coverImageUrl,
       durationHours = 24,
+      eventTimestamp,
     } = req.body || {};
 
     if (!title || !description || !location) {
@@ -256,8 +262,21 @@ router.post(
     }
 
     const now = Date.now();
-    const hours = Math.max(2, Math.min(72, Number(durationHours) || 24));
-    const expiresAt = now + hours * 3600 * 1000;
+    const MAX_AHEAD_MS = 45 * 24 * 3600 * 1000; // 1.5 months max scheduling window
+    let expiresAt;
+    if (eventTimestamp !== undefined && eventTimestamp !== null && eventTimestamp !== '') {
+      const ts = Number(eventTimestamp);
+      if (!Number.isFinite(ts) || ts <= now + 60 * 1000) {
+        return res.status(400).json({ error: 'Hangout date and time must be in the future.' });
+      }
+      if (ts > now + MAX_AHEAD_MS) {
+        return res.status(400).json({ error: 'Hangouts can only be scheduled up to 1.5 months (45 days) in advance.' });
+      }
+      expiresAt = ts;
+    } else {
+      const hours = Math.max(2, Math.min(72, Number(durationHours) || 24));
+      expiresAt = now + hours * 3600 * 1000;
+    }
     const archiveExpiresAt = expiresAt + 3 * 24 * 60 * 60 * 1000;
 
     const store = getStore();
@@ -273,7 +292,7 @@ router.post(
       description: String(description).trim().slice(0, 400),
       coverImageUrl: coverImageUrl || undefined,
       maxPeople: Math.max(2, Math.min(20, Number(maxPeople) || 4)),
-      interestedUserIds: [req.user.id],
+      interestedUserIds: [],
       joinRequests: [],
       expiresAt,
       archiveExpiresAt,
@@ -318,6 +337,13 @@ router.post(
     if (!h || (await store.isBlockedBetween(meId, h.hostId))) {
       return res.status(404).json({ error: 'Hangout not found.' });
     }
+    if (h.hostId === meId) {
+      return res.status(400).json({ error: 'Hosts cannot mark themselves as interested in their own hangout.' });
+    }
+    const expTs = h.expiresAt || Number(h.createdAt) + 48 * 3600 * 1000;
+    if (Date.now() >= expTs) {
+      return res.status(410).json({ error: 'This hangout has expired.' });
+    }
 
     const nextIds = [...(h.interestedUserIds || [])];
     const idx = nextIds.indexOf(meId);
@@ -341,6 +367,10 @@ router.post(
     }
     if (h.hostId === meId) {
       return res.status(400).json({ error: 'You are hosting this hangout.' });
+    }
+    const expTs = h.expiresAt || Number(h.createdAt) + 48 * 3600 * 1000;
+    if (Date.now() >= expTs) {
+      return res.status(410).json({ error: 'This hangout has expired.' });
     }
 
     const requests = [...(h.joinRequests || [])];

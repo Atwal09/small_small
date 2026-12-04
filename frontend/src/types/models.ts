@@ -34,6 +34,7 @@ export interface UserProfile {
   lifestyle?: string;
   photos: string[];
   isVerified: boolean;
+  reverificationRequested?: boolean;
   latitude?: number;
   longitude?: number;
   distanceKm?: number;

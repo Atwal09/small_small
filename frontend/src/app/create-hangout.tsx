@@ -23,6 +23,28 @@ const HANGOUT_CATS: Exclude<HangoutCategory, 'All plans'>[] = [
   'Games & Social',
 ];
 
+function getDefaultHangoutTime(): string {
+  const future = new Date(Date.now() + 90 * 60 * 1000);
+  const h24 = future.getHours();
+  const min = future.getMinutes();
+  const mer = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = String(h24 % 12 === 0 ? 12 : h24 % 12).padStart(2, '0');
+  return `${h12}:${String(min).padStart(2, '0')} ${mer}`;
+}
+
+function parseHangoutTimestamp(dateMmDdYyyy: string, timeStr: string): number | null {
+  const dm = dateMmDdYyyy.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  const tm = timeStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!dm || !tm) return null;
+  const month = Number(dm[1]) - 1;
+  const day = Number(dm[2]);
+  const year = Number(dm[3]);
+  const hNum = Number(tm[1]) % 12;
+  const h24 = tm[3].toUpperCase() === 'PM' ? hNum + 12 : hNum;
+  const min = Number(tm[2]);
+  return new Date(year, month, day, h24, min, 0, 0).getTime();
+}
+
 export default function CreateHangoutScreen() {
   const { currentUser, createHangout, uploadPhoto } = useApp();
 
@@ -35,7 +57,7 @@ export default function CreateHangoutScreen() {
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
   const [dateLabel, setDateLabel] = useState(defaultDate);
-  const [timeLabel, setTimeLabel] = useState('05:30 PM');
+  const [timeLabel, setTimeLabel] = useState(getDefaultHangoutTime);
   const [category, setCategory] =
     useState<Exclude<HangoutCategory, 'All plans'>>('Walks & Outdoors');
   const [maxPeople, setMaxPeople] = useState(4);
@@ -80,6 +102,17 @@ export default function CreateHangoutScreen() {
       setError('Please add a title, description, and location.');
       return;
     }
+    const eventTs = parseHangoutTimestamp(dateLabel.trim(), timeLabel.trim());
+    const now = Date.now();
+    const maxAheadMs = 45 * 24 * 3600 * 1000;
+    if (!eventTs || eventTs <= now + 60 * 1000) {
+      setError('Please pick a future date and time (past times cannot be scheduled).');
+      return;
+    }
+    if (eventTs > now + maxAheadMs) {
+      setError('Hangouts can only be scheduled up to 1.5 months (45 days) ahead.');
+      return;
+    }
     setError(null);
     setPublishing(true);
     try {
@@ -92,6 +125,7 @@ export default function CreateHangoutScreen() {
         category,
         maxPeople,
         coverImageUrl,
+        eventTimestamp: eventTs,
       });
       router.back();
     } catch (err) {
@@ -281,6 +315,7 @@ export default function CreateHangoutScreen() {
       <DatePickerModal
         visible={dateModalVisible}
         mode="future"
+        maxDaysAhead={45}
         initialValue={dateLabel}
         title="Select Hangout Date"
         onClose={() => setDateModalVisible(false)}
@@ -290,6 +325,7 @@ export default function CreateHangoutScreen() {
       <TimePickerModal
         visible={timeModalVisible}
         initialValue={timeLabel}
+        selectedDateMmDdYyyy={dateLabel}
         onClose={() => setTimeModalVisible(false)}
         onSelect={(t) => setTimeLabel(t)}
       />

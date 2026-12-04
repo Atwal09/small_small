@@ -1588,6 +1588,7 @@ router.patch(
   asyncHandler(async (req, res) => {
     const { patch = {}, reason = '' } = req.body || {};
     const config = await updateAppConfig(patch, req.adminActor.id, reason);
+    await cacheDelPrefix('discover:');
     await appendAdminAuditLog({
       adminId: req.adminActor.id,
       action: 'APP_CONFIG_UPDATED',
@@ -1597,6 +1598,38 @@ router.patch(
       ipAddress: req.ip || '',
     });
     res.json({ config });
+  }),
+);
+
+router.delete(
+  '/seed-data',
+  requireRole(['super_admin']),
+  asyncHandler(async (req, res) => {
+    const store = getStore();
+    const seedIds = ['u_ananya', 'u_kabir', 'u_meera', 'u_rohan'];
+    let deletedCount = 0;
+    for (const id of seedIds) {
+      const u = await store.getUserById(id);
+      if (u) {
+        await store.deleteUserCascade(id);
+        deletedCount++;
+      }
+    }
+    const config = await updateAppConfig(
+      { showSeedData: false },
+      req.adminActor.id,
+      'Seed data permanently removed from admin panel',
+    );
+    await cacheDelPrefix('discover:');
+    await appendAdminAuditLog({
+      adminId: req.adminActor.id,
+      action: 'SEED_DATA_REMOVED',
+      targetResource: 'seed_data',
+      newValue: { deletedUsers: deletedCount },
+      reason: 'Seed data removed in real time by super admin',
+      ipAddress: req.ip || '',
+    });
+    res.json({ ok: true, deletedCount, config });
   }),
 );
 

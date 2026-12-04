@@ -15,12 +15,14 @@ interface AppConfigState {
   blindDateEnabled: boolean;
   storiesEnabled: boolean;
   hangoutsEnabled: boolean;
+  showSeedData?: boolean;
 }
 
 export default function ConfigPage() {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<AppConfigState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [removingSeed, setRemovingSeed] = useState(false);
 
   const { data } = useQuery({
     queryKey: ['admin-config'],
@@ -166,6 +168,63 @@ export default function ConfigPage() {
               />
               Local Hangouts Enabled
             </label>
+
+            <div className="mt-4 rounded-xl border border-[#f2e8e8] bg-[#fdf9f8] p-3.5 space-y-2">
+              <div className="text-xs font-bold text-[#1c1515]">Seed / Demo Data Controls (Real-Time)</div>
+              <label className="flex items-center gap-2 font-semibold">
+                <input
+                  type="checkbox"
+                  checked={form.showSeedData !== false}
+                  onChange={async (e) => {
+                    const nextVal = e.target.checked;
+                    setForm({ ...form, showSeedData: nextVal });
+                    try {
+                      await adminFetch('/api/admin/config', {
+                        method: 'PATCH',
+                        body: {
+                          patch: { showSeedData: nextVal },
+                          reason: nextVal ? 'Enabled demo seed data' : 'Hid demo seed data in real time',
+                        },
+                      });
+                      await qc.invalidateQueries({ queryKey: ['admin-config'] });
+                    } catch (err) {
+                      alert(err instanceof Error ? err.message : 'Failed to update seed visibility.');
+                    }
+                  }}
+                />
+                Display Demo Seed Profiles & Hangouts in App
+              </label>
+              <button
+                type="button"
+                disabled={removingSeed}
+                onClick={async () => {
+                  if (
+                    !window.confirm(
+                      'Permanently remove all demo seed profiles (Ananya, Kabir, Meera, Rohan) and their seed stories/hangouts in real time?',
+                    )
+                  ) {
+                    return;
+                  }
+                  setRemovingSeed(true);
+                  try {
+                    const res = await adminFetch<{ deletedCount: number; config: AppConfigState }>(
+                      '/api/admin/seed-data',
+                      { method: 'DELETE' },
+                    );
+                    setDraft(res.config);
+                    await qc.invalidateQueries();
+                    alert(`Removed ${res.deletedCount} seed accounts and hid seed data.`);
+                  } catch (err) {
+                    alert(err instanceof Error ? err.message : 'Failed to remove seed data.');
+                  } finally {
+                    setRemovingSeed(false);
+                  }
+                }}
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
+              >
+                {removingSeed ? 'Removing Seed Data...' : 'Remove Seed Data Permanently'}
+              </button>
+            </div>
           </div>
         </div>
       )}

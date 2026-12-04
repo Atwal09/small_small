@@ -34,6 +34,13 @@ router.post(
   '/conversations/open',
   requireAuth,
   asyncHandler(async (req, res) => {
+    if (!req.user.isVerified) {
+      return res.status(403).json({
+        error:
+          'Your identity verification is pending admin approval. You can like, skip, and rewind profiles, and messaging unlocks once verified.',
+        code: 'VERIFICATION_REQUIRED',
+      });
+    }
     const { targetUserId } = req.body || {};
     const store = getStore();
     const meId = req.user.id;
@@ -108,6 +115,13 @@ router.post(
   '/conversations/:id/messages',
   requireAuth,
   asyncHandler(async (req, res) => {
+    if (!req.user.isVerified) {
+      return res.status(403).json({
+        error:
+          'Your identity verification is pending admin approval. You can like, skip, and rewind profiles, and messaging unlocks once verified.',
+        code: 'VERIFICATION_REQUIRED',
+      });
+    }
     const { id } = req.params;
     const text = String(req.body?.text || '').trim();
     const clientMessageId = req.body?.clientMessageId

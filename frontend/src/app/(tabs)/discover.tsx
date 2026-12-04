@@ -89,17 +89,21 @@ export default function DiscoverScreen() {
   const handleApplyAndSaveFilters = async () => {
     setSavingFilters(true);
     try {
-      updateDiscoveryFilters(draftFilters);
-      await updateSafetySettings({
-        genderPreference: draftFilters.genderPreference || 'Everyone',
+      const nextFilters: DiscoveryFilters = {
+        ...draftFilters,
         showMeIdentities:
           draftFilters.genderPreference === 'Non-binary'
             ? draftFilters.showMeIdentities || []
             : [],
-        intentPreference: draftFilters.intent,
+      };
+      updateDiscoveryFilters(nextFilters);
+      await updateSafetySettings({
+        genderPreference: nextFilters.genderPreference || 'Everyone',
+        showMeIdentities: nextFilters.showMeIdentities || [],
+        intentPreference: nextFilters.intent,
       });
       setFiltersVisible(false);
-      await refreshAll();
+      await refreshAll(nextFilters);
     } catch (err) {
       Alert.alert(
         'Filter Error',
@@ -214,7 +218,7 @@ export default function DiscoverScreen() {
           style={styles.locationPill}
         >
           <Ionicons name="location" size={13} color={Colors.primary} />
-          <Text style={styles.locationText} numberOfLines={1}>
+          <Text style={styles.locationText} numberOfLines={1} ellipsizeMode="tail">
             {currentUser.city || 'Set city'} · {discoveryFilters.maxDistanceKm} km
           </Text>
           <Ionicons name="chevron-down" size={12} color={Colors.textSecondary} />
@@ -230,7 +234,7 @@ export default function DiscoverScreen() {
 
       {!backendReachable && (
         <Pressable
-          onPress={refreshAll}
+          onPress={() => void refreshAll()}
           style={styles.offlineBanner}
         >
           <Ionicons name="refresh-circle-outline" size={16} color={Colors.error} />
@@ -545,12 +549,15 @@ const styles = StyleSheet.create({
   },
   metaBarWrap: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     alignItems: 'center',
     gap: Spacing.xs,
-    marginBottom: Spacing.xs,
+    marginBottom: Spacing.sm,
+    zIndex: 4,
   },
   locationPill: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -560,9 +567,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.sm,
     paddingVertical: 6,
     borderRadius: Radii.pill,
-    maxWidth: '62%',
   },
   filterSummaryPill: {
+    flexShrink: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -572,7 +579,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.sm,
     paddingVertical: 6,
     borderRadius: Radii.pill,
-    maxWidth: '58%',
   },
   filterSummaryText: {
     ...Typography.captionBold,
@@ -592,6 +598,7 @@ const styles = StyleSheet.create({
   locationText: {
     ...Typography.captionBold,
     color: Colors.textPrimary,
+    flexShrink: 1,
   },
   offlineBanner: {
     flexDirection: 'row',
@@ -611,14 +618,15 @@ const styles = StyleSheet.create({
   deckArea: {
     flex: 1,
     justifyContent: 'center',
-    paddingBottom: Spacing.sm,
+    overflow: 'hidden',
+    paddingBottom: Spacing.xs,
   },
   actionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: Spacing.md,
-    marginTop: Spacing.md,
+    marginTop: Spacing.sm,
   },
   emptyCard: {
     backgroundColor: Colors.surface,

@@ -34,6 +34,9 @@ function isAllowedRedirectUri(rawUri) {
 }
 
 function computeRequiredOnboardingStage(user) {
+  if (user.onboardingStage === 'complete' || user.isVerified) {
+    return 'complete';
+  }
   if (
     !user.firstName ||
     !user.username ||
@@ -46,12 +49,6 @@ function computeRequiredOnboardingStage(user) {
   }
   if (user.onboardingStage === 2) {
     return 2;
-  }
-  if (user.onboardingStage === 'complete') {
-    return 'complete';
-  }
-  if (user.isVerified) {
-    return 'complete';
   }
   return 3;
 }
@@ -148,7 +145,10 @@ async function upsertGoogleUser(store, { email, firstName, lastName, photoUrl, i
     if (highResPhoto && (!Array.isArray(user.photos) || user.photos.length === 0)) {
       patch.photos = [highResPhoto];
     }
-    const requiredStage = computeRequiredOnboardingStage({ ...user, ...patch });
+    const requiredStage =
+      user.onboardingStage === 'complete' || user.isVerified
+        ? 'complete'
+        : computeRequiredOnboardingStage({ ...user, ...patch });
     if (user.onboardingStage !== requiredStage) {
       patch.onboardingStage = requiredStage;
     }

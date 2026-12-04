@@ -80,7 +80,7 @@ interface AppContextValue {
   // Server config & sync
   setApiBaseUrl: (nextUrl: string) => Promise<boolean>;
   testBackendConnection: () => Promise<boolean>;
-  refreshAll: () => Promise<void>;
+  refreshAll: (overrideFilters?: DiscoveryFilters) => Promise<void>;
 
   // Auth & Onboarding
   requestOtp: (
@@ -184,7 +184,7 @@ interface AppContextValue {
       | 'hasRequestedJoin'
       | 'joinStatus'
       | 'joinRequests'
-    >,
+    > & { eventTimestamp?: number },
   ) => Promise<void>;
   addStory: (imageUrl: string, caption: string) => Promise<void>;
   deleteStory: (storyId: string) => Promise<void>;
@@ -848,9 +848,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return ok;
   };
 
-  const refreshAll = async () => {
+  const refreshAll = async (overrideFilters?: DiscoveryFilters) => {
     if (!session) return;
-    await syncWithSession(session, discoveryFilters);
+    await syncWithSession(session, overrideFilters ?? discoveryFilters);
   };
 
   const refreshNotifications = useCallback(async () => {

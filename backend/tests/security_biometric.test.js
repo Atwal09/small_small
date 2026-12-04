@@ -562,3 +562,147 @@ test('Verification audit matrix: NOT_RUN, INFERENCE_FAILED, successful PAD, fail
   assert.equal(rPadPass.data.confidenceBreakdown?.mode, 'COMBINED_LIVENESS_AND_PAD');
   assert.equal(rPadPass.data.user.isVerified, true);
 });
+
+test('Unverified messaging gate, Discover gender filter, Hangout 1.5-month & host interest, and real-time seed data toggle', async () => {
+  await resetDbForTests();
+
+  const auth = await loginOtpUser('unverified_tester@example.com', false);
+  const token = auth.session.token;
+  const adminToken = await loginAdmin();
+
+  // Complete step 1 & 2, submit step 3 -> onboardingStage becomes 'complete', isVerified stays false
+  await req('/api/profile/me', {
+    method: 'PATCH',
+    token,
+    body: {
+      photos: ['https://example.com/1.jpg', 'https://example.com/2.jpg'],
+      firstName: 'Riya',
+      username: 'riya_unverif',
+      dateOfBirth: '05/08/1999',
+      city: 'Chandigarh',
+      gender: 'Woman',
+      bio: 'Testing verification gating',
+      openTo: ['Dating'],
+      height: '5\'5"',
+      onboardingStage: 3,
+    },
+  });
+
+  const sessUnverif = await req('/api/verification/sessions', { method: 'POST', token });
+  await req(`/api/verification/sessions/${sessUnverif.data.verificationId}/submit`, {
+    method: 'POST',
+    token,
+    body: {
+      nonce: sessUnverif.data.nonce,
+      engine: 'mediapipe',
+      consentAcceptedAt: Date.now(),
+      declaredAgeConfirmed18Plus: true,
+      faceDetectionConfidence: 0.96,
+      trackingConsistency: 0.94,
+      temporalConsistency: 0.93,
+      challengeResults: sessUnverif.data.challenges.map((c) => ({
+        challengeId: c.id,
+        type: c.type,
+        completed: true,
+        confirmingFrames: 3,
+        durationMs: 550,
+        peakMetric: 12,
+      })),
+      padResult: { padStatus: 'MODEL_UNAVAILABLE', padModelLoaded: false },
+      evidenceFrames: [{ challengeStage: 'RETURN_TO_CENTER', capturedAt: Date.now(), base64: makeJpegBase64(0x41) }],
+    },
+  });
+
+  // Returning user /auth/me must stay 'complete' (never loop back to step 1/2/3)
+  const meCheck = await req('/api/auth/me', { token });
+  assert.equal(meCheck.status, 200);
+  assert.equal(meCheck.data.onboardingStage, 'complete');
+
+  // Unverified user CAN browse Discover with case-insensitive filter ('women' / 'men') & like/pass/rewind
+  const womenDisc = await req('/api/discover?maxDistanceKm=100&genderPreference=women', { token });
+  assert.equal(womenDisc.status, 200);
+  assert.ok(womenDisc.data.profiles.length >= 1);
+
+  const menDisc = await req('/api/discover?maxDistanceKm=100&genderPreference=men', { token });
+  assert.equal(menDisc.status, 200);
+  assert.ok(menDisc.data.profiles.length >= 1);
+  const targetUserId = menDisc.data.profiles[0].id;
+
+  const passRes = await req('/api/discover/pass', { method: 'POST', token, body: { targetUserId } });
+  assert.equal(passRes.status, 200);
+  const rewindRes = await req('/api/discover/rewind', { method: 'POST', token });
+  assert.equal(rewindRes.status, 200);
+  const likeRes = await req('/api/discover/like', { method: 'POST', token, body: { targetUserId } });
+  assert.equal(likeRes.status, 200);
+
+  // Unverified user CANNOT open conversations or message anyone (403 VERIFICATION_REQUIRED)
+  const openBlocked = await req('/api/messages/conversations/open', {
+    method: 'POST',
+    token,
+    body: { targetUserId },
+  });
+  assert.equal(openBlocked.status, 403);
+  assert.equal(openBlocked.data.code, 'VERIFICATION_REQUIRED');
+
+  // Hangouts: host is NOT auto-interested, past or > 45 days rejected
+  const pastRes = await req('/api/explore/hangouts', {
+    method: 'POST',
+    token,
+    body: {
+      title: 'Past Coffee',
+      description: 'Should fail',
+      location: 'Sector 17',
+      dateLabel: '01/01/2020',
+      timeLabel: '10:00 AM',
+      eventTimestamp: Date.now() - 60000,
+    },
+  });
+  assert.equal(pastRes.status, 400);
+
+  const tooFarRes = await req('/api/explore/hangouts', {
+    method: 'POST',
+    token,
+    body: {
+      title: 'Too Far Coffee',
+      description: 'Should fail',
+      location: 'Sector 17',
+      dateLabel: '01/01/2030',
+      timeLabel: '10:00 AM',
+      eventTimestamp: Date.now() + 60 * 24 * 3600 * 1000,
+    },
+  });
+  assert.equal(tooFarRes.status, 400);
+
+  const validHangout = await req('/api/explore/hangouts', {
+    method: 'POST',
+    token,
+    body: {
+      title: 'Sector 17 Walk',
+      description: 'Evening walk',
+      location: 'Sector 17',
+      dateLabel: '12/15/2026',
+      timeLabel: '06:00 PM',
+      eventTimestamp: Date.now() + 2 * 24 * 3600 * 1000,
+    },
+  });
+  assert.equal(validHangout.status, 201);
+  assert.equal(validHangout.data.hangout.interestedCount, 0);
+  assert.equal(validHangout.data.hangout.isInterested, false);
+
+  const selfInterest = await req(`/api/explore/hangouts/${validHangout.data.hangout.id}/interest`, {
+    method: 'POST',
+    token,
+  });
+  assert.equal(selfInterest.status, 400);
+
+  // Admin real-time seed data toggle hides seed profiles cleanly
+  const hideSeed = await req('/api/admin/config', {
+    method: 'PATCH',
+    token: adminToken,
+    body: { patch: { showSeedData: false }, reason: 'Hide demo seed profiles' },
+  });
+  assert.equal(hideSeed.status, 200);
+  const afterHideDisc = await req('/api/discover?maxDistanceKm=100&genderPreference=Everyone', { token });
+  assert.equal(afterHideDisc.status, 200);
+  assert.equal(afterHideDisc.data.profiles.length, 0);
+});

@@ -187,71 +187,35 @@ export default function DashboardPage() {
               <div className="text-xs font-medium text-[#6e6262]">Messages Sent</div>
               <div className="mt-1 text-xl font-bold">{e?.messagesSent}</div>
             </Link>
-            <Link
-              href="/blind-dates"
-              className="rounded-2xl border border-[#f2e8e8] bg-white p-4 hover:border-[#a91d2e]"
-            >
+            <div className="rounded-2xl border border-[#f2e8e8] bg-white p-4">
               <div className="text-xs font-medium text-[#6e6262]">Stories / Hangouts / Blind Date</div>
-              <div className="mt-1 text-xl font-bold">
-                {e?.activeStories} / {e?.activeHangouts} / {e?.activeBlindDatePairings}
-              </div>
-            </Link>
-          </div>
-
-          {/* Charts Row */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-            <div className="col-span-2 rounded-2xl border border-[#f2e8e8] bg-white p-5">
-              <h2 className="text-sm font-bold text-[#1c1515]">
-                User Registrations ({range})
-              </h2>
-              <p className="mb-4 text-xs text-[#6e6262]">
-                New account signups aggregated from PostgreSQL / Store
-              </p>
-              <div className="h-56 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.registrationSeries}>
-                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                    <Tooltip />
-                    <Bar dataKey="registrations" fill="#a91d2e" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+              <div className="mt-1 flex items-center gap-1.5 text-xl font-bold">
+                <Link href="/stories" className="hover:text-[#a91d2e]">{e?.activeStories ?? 0}</Link>
+                <span className="text-[#9a8e8e]">/</span>
+                <Link href="/hangouts" className="hover:text-[#a91d2e]">{e?.activeHangouts ?? 0}</Link>
+                <span className="text-[#9a8e8e]">/</span>
+                <Link href="/blind-dates" className="hover:text-[#a91d2e]">{e?.activeBlindDatePairings ?? 0}</Link>
               </div>
             </div>
+          </div>
 
-            <div className="rounded-2xl border border-[#f2e8e8] bg-white p-5">
-              <h2 className="text-sm font-bold text-[#1c1515]">
-                Onboarding Completion Funnel
-              </h2>
-              <p className="mb-4 text-xs text-[#6e6262]">
-                Distribution across Stages 1, 2, 3, and Complete
-              </p>
-              <div className="space-y-4">
-                {[
-                  { label: 'Step 1 (Essentials)', val: u?.onboardingFunnel.stage1 || 0, color: '#ff5459' },
-                  { label: 'Step 2 (Vibe & Plans)', val: u?.onboardingFunnel.stage2 || 0, color: '#d97706' },
-                  { label: 'Step 3 (Face PAD)', val: u?.onboardingFunnel.stage3 || 0, color: '#a91d2e' },
-                  { label: 'Completed & Eligible', val: u?.onboardingFunnel.complete || 0, color: '#107a4d' },
-                ].map((row) => {
-                  const pct = Math.round((row.val / total) * 100);
-                  return (
-                    <div key={row.label}>
-                      <div className="mb-1 flex justify-between text-xs">
-                        <span className="font-medium text-[#1c1515]">{row.label}</span>
-                        <span className="font-bold text-[#6e6262]">
-                          {row.val} ({pct}%)
-                        </span>
-                      </div>
-                      <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#fdeceb]">
-                        <div
-                          className="h-full rounded-full"
-                          style={{ width: `${pct}%`, backgroundColor: row.color }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+          {/* Registrations Chart */}
+          <div className="rounded-2xl border border-[#f2e8e8] bg-white p-5">
+            <h2 className="text-sm font-bold text-[#1c1515]">
+              User Registrations ({range})
+            </h2>
+            <p className="mb-4 text-xs text-[#6e6262]">
+              New account signups aggregated from PostgreSQL / Store
+            </p>
+            <div className="h-56 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={data.registrationSeries}>
+                  <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="registrations" fill="#a91d2e" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
           </div>
         </div>

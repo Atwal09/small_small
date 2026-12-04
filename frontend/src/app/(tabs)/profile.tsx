@@ -91,12 +91,18 @@ export default function ProfileTabScreen() {
 
         {!currentUser.isVerified ? (
           <Pressable
-            onPress={() => router.push('/onboarding/step3')}
+            onPress={() => router.push('/verification-status')}
             style={styles.pendingPill}
           >
-            <Ionicons name="shield-outline" size={14} color={Colors.primary} />
+            <Ionicons
+              name={currentUser.reverificationRequested ? 'alert-circle-outline' : 'shield-outline'}
+              size={14}
+              color={Colors.primary}
+            />
             <Text style={styles.pendingPillText}>
-              Verification pending — tap to check or re-verify
+              {currentUser.reverificationRequested
+                ? 'Re-verification requested — tap for details'
+                : 'Verification pending — tap to view status'}
             </Text>
           </Pressable>
         ) : null}
@@ -169,17 +175,22 @@ export default function ProfileTabScreen() {
             <Text style={styles.managePhotosLink}>Manage</Text>
           </Pressable>
         </View>
-        {validPhotos.length === 0 ? (
-          <View style={styles.noPhotosBox}>
-            <Ionicons name="images-outline" size={28} color={Colors.textMuted} />
-            <Text style={styles.cardBody}>
-              No uploaded photos visible yet. Tap Manage to upload clear photos.
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.photosGrid}>
-            {validPhotos.map((uri, idx) => (
-              <View key={`${uri}_${idx}`} style={styles.gridPhoto}>
+        <View style={styles.photosGrid}>
+          {[0, 1, 2, 3].map((slotIdx) => {
+            const uri = validPhotos[slotIdx];
+            if (!uri) {
+              return (
+                <Pressable
+                  key={`empty_${slotIdx}`}
+                  onPress={() => router.push('/edit-profile')}
+                  style={[styles.gridPhoto, styles.emptySlotPhoto]}
+                >
+                  <Ionicons name="add-circle-outline" size={24} color={Colors.textMuted} />
+                </Pressable>
+              );
+            }
+            return (
+              <View key={`${uri}_${slotIdx}`} style={styles.gridPhoto}>
                 {failedUris[uri] ? (
                   <Pressable
                     onPress={() =>
@@ -201,9 +212,9 @@ export default function ProfileTabScreen() {
                   />
                 )}
               </View>
-            ))}
-          </View>
-        )}
+            );
+          })}
+        </View>
       </View>
 
       {currentUser.interests.length > 0 ? (
@@ -408,6 +419,13 @@ const styles = StyleSheet.create({
     borderRadius: Radii.md,
     backgroundColor: Colors.surfaceTinted,
     overflow: 'hidden',
+  },
+  emptySlotPhoto: {
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   photoFallback: {
     flex: 1,

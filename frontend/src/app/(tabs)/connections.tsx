@@ -21,6 +21,7 @@ import { useResponsive } from '../../utils/responsive';
 
 export default function ConnectionsScreen() {
   const {
+    currentUser,
     isSyncing,
     connections,
     refreshAll,
@@ -119,15 +120,24 @@ export default function ConnectionsScreen() {
           <View style={styles.actionRow}>
             <Pressable
               onPress={async () => {
+                if (!currentUser.isVerified) {
+                  Alert.alert(
+                    'Verification Pending',
+                    'Your ID verification is still under admin review. You can like, skip, and rewind profiles now — messaging unlocks once verified.',
+                  );
+                  return;
+                }
                 const convId = await openOrCreateChatWithProfile(item.profile, true);
                 if (convId) {
                   router.push({ pathname: '/chat/[id]', params: { id: convId } });
                 }
               }}
-              style={[styles.chatButton, { flex: 1 }]}
+              style={[styles.chatButton, { flex: 1 }, !currentUser.isVerified && { opacity: 0.65 }]}
             >
-              <Ionicons name="chatbubble-outline" size={14} color={Colors.primary} />
-              <Text style={styles.chatButtonText}>Message</Text>
+              <Ionicons name={currentUser.isVerified ? 'chatbubble-outline' : 'lock-closed-outline'} size={14} color={Colors.primary} />
+              <Text style={styles.chatButtonText}>
+                {currentUser.isVerified ? 'Message' : 'Verify to Message'}
+              </Text>
             </Pressable>
             <Pressable
               onPress={() => handleUnmatch(item.profile.id, item.profile.firstName)}

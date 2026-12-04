@@ -27,6 +27,7 @@ const DEFAULT_APP_CONFIG = {
   blindDateEnabled: true,
   storiesEnabled: true,
   hangoutsEnabled: true,
+  showSeedData: true,
   discoveryDefaultMaxKm: 15,
 };
 

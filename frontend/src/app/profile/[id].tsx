@@ -43,6 +43,13 @@ export default function ExpandedProfileScreen() {
   );
 
   const handleOpenChat = async () => {
+    if (!currentUser.isVerified) {
+      Alert.alert(
+        'Verification Pending',
+        'Your ID is pending admin verification. You can like, skip, and rewind now — messaging unlocks once verified.',
+      );
+      return;
+    }
     try {
       const convId = await openOrCreateChatWithProfile(profile, isMatched);
       if (convId) {

@@ -27,11 +27,26 @@ const MONTHS = [
 ];
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
 
 interface DatePickerModalProps {
   visible: boolean;
   mode: 'dob' | 'future';
   initialValue?: string;
+  maxDaysAhead?: number;
   title?: string;
   onClose: () => void;
   onSelect: (formattedMmDdYyyy: string, computedAge?: number) => void;
@@ -58,12 +73,22 @@ export function DatePickerModal({
   visible,
   mode,
   initialValue,
+  maxDaysAhead,
   title,
   onClose,
   onSelect,
 }: DatePickerModalProps) {
   const parsed = parseInitial(initialValue, mode);
   const now = useMemo(() => new Date(), []);
+  const startOfToday = useMemo(
+    () => new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(),
+    [now],
+  );
+  const maxFutureMs = useMemo(() => {
+    if (mode !== 'future' || !maxDaysAhead) return null;
+    return startOfToday + maxDaysAhead * 24 * 60 * 60 * 1000;
+  }, [mode, maxDaysAhead, startOfToday]);
+
   const maxDobYear = now.getFullYear() - 18;
   const minDobYear = now.getFullYear() - 80;
 
@@ -77,14 +102,24 @@ export function DatePickerModal({
     if (mode === 'dob') {
       for (let y = maxDobYear; y >= minDobYear; y--) list.push(y);
     } else {
-      for (let y = now.getFullYear(); y <= now.getFullYear() + 2; y++) list.push(y);
+      const maxY = maxFutureMs ? new Date(maxFutureMs).getFullYear() : now.getFullYear() + 2;
+      for (let y = now.getFullYear(); y <= maxY; y++) list.push(y);
     }
     return list;
-  }, [mode, maxDobYear, minDobYear, now]);
+  }, [mode, maxDobYear, minDobYear, maxFutureMs, now]);
 
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const firstWeekday = new Date(year, month, 1).getDay();
   const safeDay = Math.min(day, daysInMonth);
+
+  const isCellDisabled = (cell: number | null) => {
+    if (cell === null) return true;
+    if (mode !== 'future') return false;
+    const cellTs = new Date(year, month, cell).getTime();
+    if (cellTs < startOfToday) return true;
+    if (maxFutureMs !== null && cellTs > maxFutureMs) return true;
+    return false;
+  };
 
   const cells = useMemo(() => {
     const arr: (number | null)[] = [];
@@ -105,7 +140,15 @@ export function DatePickerModal({
       nextY += 1;
     }
     if (mode === 'dob' && (nextY > maxDobYear || nextY < minDobYear)) return;
-    if (mode === 'future' && nextY < now.getFullYear()) return;
+    if (mode === 'future') {
+      if (nextY < now.getFullYear() || (nextY === now.getFullYear() && nextM < now.getMonth())) {
+        return;
+      }
+      if (maxFutureMs !== null) {
+        const firstOfNextMonth = new Date(nextY, nextM, 1).getTime();
+        if (firstOfNextMonth > maxFutureMs) return;
+      }
+    }
     setMonth(nextM);
     setYear(nextY);
   };
@@ -117,7 +160,11 @@ export function DatePickerModal({
     return age;
   };
 
+  const selectedDateObj = new Date(year, month, safeDay);
+  const fullDayLabel = `${WEEKDAYS[selectedDateObj.getDay()]}, ${safeDay} ${SHORT_MONTHS[month]} ${year}`;
+
   const handleConfirm = () => {
+    if (isCellDisabled(safeDay)) return;
     const mm = String(month + 1).padStart(2, '0');
     const dd = String(safeDay).padStart(2, '0');
     const formatted = `${mm}/${dd}/${year}`;
@@ -137,6 +184,12 @@ export function DatePickerModal({
             <Pressable onPress={onClose} hitSlop={8}>
               <Ionicons name="close" size={22} color={Colors.textPrimary} />
             </Pressable>
+          </View>
+
+          {/* Full Day + Date + Month + Year Preview */}
+          <View style={styles.selectedDateBanner}>
+            <Ionicons name="calendar-outline" size={16} color={Colors.primary} />
+            <Text style={styles.selectedDateText}>{fullDayLabel}</Text>
           </View>
 
           {/* Month + Year Switcher */}
@@ -200,26 +253,32 @@ export function DatePickerModal({
 
               <View style={styles.daysGrid}>
                 {cells.map((cell, idx) => {
-                  const selected = cell === safeDay;
+                  const disabled = isCellDisabled(cell);
+                  const selected = cell === safeDay && !disabled;
                   return (
                     <Pressable
                       key={idx}
-                      disabled={cell === null}
-                      onPress={() => cell !== null && setDay(cell)}
-                      style={[
-                        styles.dayCell,
-                        selected && styles.dayCellSelected,
-                      ]}
+                      disabled={disabled}
+                      onPress={() => cell !== null && !disabled && setDay(cell)}
+                      style={styles.dayCell}
                     >
                       {cell !== null ? (
-                        <Text
+                        <View
                           style={[
-                            styles.dayText,
-                            selected && styles.dayTextSelected,
+                            styles.dayCircle,
+                            selected && styles.dayCircleSelected,
                           ]}
                         >
-                          {cell}
-                        </Text>
+                          <Text
+                            style={[
+                              styles.dayText,
+                              disabled && styles.dayTextDisabled,
+                              selected && styles.dayTextSelected,
+                            ]}
+                          >
+                            {cell}
+                          </Text>
+                        </View>
                       ) : null}
                     </Pressable>
                   );
@@ -232,18 +291,18 @@ export function DatePickerModal({
             <Text style={styles.ageHint}>
               Selected age: {computeAge(year, month, safeDay)} years old
             </Text>
+          ) : maxDaysAhead ? (
+            <Text style={styles.ageHint}>
+              Schedule up to 1.5 months ({maxDaysAhead} days) ahead
+            </Text>
           ) : null}
 
           <View style={styles.footerRow}>
-            <SecondaryButton
-              title="Cancel"
-              onPress={onClose}
-              compact
-              style={{ flex: 1 }}
-            />
+            <SecondaryButton title="Cancel" onPress={onClose} compact style={{ flex: 1 }} />
             <PrimaryButton
               title="Done"
               onPress={handleConfirm}
+              disabled={isCellDisabled(safeDay)}
               compact
               style={{ flex: 1 }}
             />
@@ -271,22 +330,38 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: Spacing.md,
+    marginBottom: Spacing.xs,
   },
   title: {
     ...Typography.h3,
     color: Colors.textPrimary,
   },
+  selectedDateBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Colors.surfaceTinted,
+    paddingVertical: 8,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.md,
+    marginBottom: Spacing.sm,
+  },
+  selectedDateText: {
+    ...Typography.bodyMedium,
+    fontWeight: '700',
+    color: Colors.primary,
+  },
   monthBar: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
     marginBottom: Spacing.sm,
   },
   navBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: Colors.surfaceTinted,
     alignItems: 'center',
     justifyContent: 'center',
@@ -295,15 +370,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: Spacing.md,
+    paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: Radii.pill,
-    backgroundColor: Colors.background,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    backgroundColor: Colors.surfaceTinted,
   },
   monthYearText: {
     ...Typography.bodyMedium,
+    fontWeight: '700',
     color: Colors.textPrimary,
   },
   weekRow: {
@@ -322,18 +396,30 @@ const styles = StyleSheet.create({
   },
   dayCell: {
     width: '14.285%',
-    aspectRatio: 1.05,
+    height: 40,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: Radii.pill,
   },
-  dayCellSelected: {
+  dayCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dayCircleSelected: {
     backgroundColor: Colors.primary,
   },
   dayText: {
     ...Typography.body,
     fontSize: 14,
+    lineHeight: 18,
+    textAlign: 'center',
+    includeFontPadding: false,
     color: Colors.textPrimary,
+  },
+  dayTextDisabled: {
+    color: Colors.disabled,
   },
   dayTextSelected: {
     color: Colors.textOnPrimary,

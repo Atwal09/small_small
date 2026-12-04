@@ -189,6 +189,9 @@ export function AdminShell({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
+  const [inactivitySec, setInactivitySec] = useState(600);
+  const lastActivityRef = React.useRef<number>(Date.now());
+  const loggingOutRef = React.useRef<boolean>(false);
 
   useEffect(() => {
     const token = getAccessToken();
@@ -281,7 +284,9 @@ export function AdminShell({
     })).filter((g) => g.items.length > 0);
   }, [admin?.role]);
 
-  const handleLogout = async () => {
+  const handleLogout = React.useCallback(async () => {
+    if (loggingOutRef.current) return;
+    loggingOutRef.current = true;
     const refreshToken = getRefreshToken();
     await adminFetch('/api/admin/auth/logout', {
       method: 'POST',
@@ -289,7 +294,37 @@ export function AdminShell({
     }).catch(() => {});
     clearAdminTokens();
     router.replace('/login');
-  };
+  }, [router]);
+
+  // 10-minute (600s) inactivity auto-logout with live visible countdown timer
+  useEffect(() => {
+    if (!ready) return;
+    const INACTIVITY_LIMIT_SEC = 600;
+    const resetTimer = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const events: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+    ];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    const interval = setInterval(() => {
+      const elapsedSec = Math.floor((Date.now() - lastActivityRef.current) / 1000);
+      const remaining = Math.max(0, INACTIVITY_LIMIT_SEC - elapsedSec);
+      setInactivitySec(remaining);
+      if (remaining === 0) {
+        void handleLogout();
+      }
+    }, 1000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+      clearInterval(interval);
+    };
+  }, [ready, handleLogout]);
 
   if (!ready) {
     return (
@@ -471,6 +506,18 @@ export function AdminShell({
                 month: 'short',
                 year: 'numeric',
               })}
+            </div>
+
+            <div
+              title="Auto-logout countdown after 10 minutes of inactivity"
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums ${
+                inactivitySec <= 60
+                  ? 'border-red-200 bg-red-50 text-red-700'
+                  : 'border-[#eadddd] bg-[#fdf9f8] text-[#6e6262]'
+              }`}
+            >
+              Session {String(Math.floor(inactivitySec / 60)).padStart(2, '0')}:
+              {String(inactivitySec % 60).padStart(2, '0')}
             </div>
 
             <Link
