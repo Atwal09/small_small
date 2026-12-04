@@ -90,9 +90,30 @@ async function serializeConversation(store, conv, viewerId, req) {
   const last = messages[messages.length - 1];
   const isRequest = !conv.isMutualMatch && conv.initiatedByUserId !== viewerId;
 
+  let participant = toPublicUser(otherUser, viewerId, req);
+  try {
+    const blindEntry = await store.getOtp(`blindpair:${viewerId}`);
+    if (blindEntry?.contact) {
+      const meta = JSON.parse(blindEntry.contact);
+      if (meta.conversationId === conv.id && !meta.revealed && !conv.isMutualMatch) {
+        participant = {
+          ...participant,
+          id: 'blind_match',
+          firstName: 'Mystery Match',
+          lastName: undefined,
+          username: 'blind_date',
+          photos: [],
+          neighborhood: undefined,
+        };
+      }
+    }
+  } catch {
+    // Ignore malformed blindpair state
+  }
+
   return {
     id: conv.id,
-    participant: toPublicUser(otherUser, viewerId, req),
+    participant,
     isMutualMatch: Boolean(conv.isMutualMatch),
     isRequest,
     lastMessage:

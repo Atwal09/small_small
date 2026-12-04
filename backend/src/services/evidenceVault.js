@@ -8,9 +8,12 @@ function deriveEvidenceKey() {
   const raw =
     process.env.BIOMETRIC_EVIDENCE_KEY ||
     process.env.ADMIN_JWT_SECRET ||
-    process.env.JWT_SECRET ||
-    'affordating-dev-evidence-key';
-  return crypto.createHash('sha256').update(`affordating:bio:v1:${raw}`).digest();
+    process.env.JWT_SECRET;
+  if (process.env.NODE_ENV === 'production' && (!raw || raw.length < 16)) {
+    throw new Error('FATAL: BIOMETRIC_EVIDENCE_KEY must be set in production.');
+  }
+  const secret = raw || 'affordating-dev-evidence-key';
+  return crypto.createHash('sha256').update(`affordating:bio:v1:${secret}`).digest();
 }
 
 function detectImageMagicMime(buffer) {

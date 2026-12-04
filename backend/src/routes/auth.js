@@ -24,7 +24,7 @@ function escapeHtml(str) {
 function isAllowedRedirectUri(rawUri) {
   const s = String(rawUri || '').trim();
   if (!s) return false;
-  if (s === 'affordating://auth-callback' || s.startsWith('affordating://auth-callback?')) {
+  if (s === 'affordating://auth-callback') {
     return true;
   }
   if (process.env.NODE_ENV !== 'production' && /^exp:\/\/(127\.0\.0\.1|localhost|10\.|192\.168\.|172\.)/.test(s)) {
@@ -173,6 +173,12 @@ router.post(
     if (provider !== 'phone' && provider !== 'email') {
       return res.status(400).json({ error: 'Invalid verification provider.' });
     }
+    if (provider === 'phone' && process.env.NODE_ENV === 'production') {
+      return res.status(501).json({
+        error: 'SMS OTP is not configured yet. Please sign in with Email or Google.',
+        code: 'SMS_NOT_CONFIGURED',
+      });
+    }
     const normalized = normalizeContact(provider, contact);
     if (!normalized) {
       return res.status(400).json({ error: 'Please enter a valid contact.' });
@@ -181,8 +187,11 @@ router.post(
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
 
-    const rate = await checkRateLimit(`otp_rate:${provider}:${normalized}`, 10, 600);
-    if (!rate.allowed) {
+    const [rate, ipRate] = await Promise.all([
+      checkRateLimit(`otp_rate:${provider}:${normalized}`, 10, 600),
+      checkRateLimit(`otp_ip:${req.ip}`, 25, 600),
+    ]);
+    if (!rate.allowed || !ipRate.allowed) {
       return res
         .status(429)
         .json({ error: 'Too many OTP requests. Please wait a few minutes.' });
@@ -218,9 +227,11 @@ router.post(
       });
     }
 
-    console.log(
-      `[OTP] ${provider.toUpperCase()} code for ${normalized}${deliveredViaEmail ? ' (emailed)' : ' (dev log)'}: ${code}`,
-    );
+    if (process.env.NODE_ENV !== 'production') {
+      console.log(
+        `[OTP] ${provider.toUpperCase()} code for ${normalized}${deliveredViaEmail ? ' (emailed)' : ' (dev log)'}: ${code}`,
+      );
+    }
 
     res.json({
       success: true,
@@ -374,6 +385,10 @@ router.post(
 router.get(
   '/google/start',
   asyncHandler(async (req, res) => {
+    const startRate = await checkRateLimit(`gstart:${req.ip}`, 30, 600);
+    if (!startRate.allowed) {
+      return res.status(429).json({ error: 'Too many sign-in attempts.' });
+    }
     if (!isGoogleOAuthConfigured()) {
       return res.status(503).json({
         error: 'Google OAuth is not configured on the server yet (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).',
@@ -446,11 +461,11 @@ router.get(
       const sep = appRedirect.includes('?') ? '&' : '?';
       const deepLink = `${appRedirect}${sep}error=${encodeURIComponent(msg)}`;
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.send(`<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:40px;background:#fdf9f8;color:#1c1515">
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+      res.send(`<!doctype html><html><head><meta http-equiv="refresh" content="0;url=${escapeHtml(deepLink)}"></head><body style="font-family:sans-serif;text-align:center;padding:40px;background:#fdf9f8;color:#1c1515">
         <h2>Google Sign-In Cancelled</h2>
         <p>${escapeHtml(msg)}</p>
         <a href="${escapeHtml(deepLink)}" style="display:inline-block;margin-top:16px;padding:12px 24px;background:#a91d2e;color:#fff;border-radius:999px;text-decoration:none;font-weight:700">Return to Affordating</a>
-        <script>window.location.href=${JSON.stringify(deepLink)};</script>
       </body></html>`);
     };
 
@@ -485,6 +500,9 @@ router.get(
     if (!userInfoRes.ok || !profile.email) {
       return redirectWithError('Could not load your Google account email.');
     }
+    if (profile.email_verified !== true && profile.email_verified !== 'true') {
+      return redirectWithError('Your Google account email must be verified.');
+    }
 
     const exchangeCode = crypto.randomBytes(24).toString('hex');
     await store.saveOtp(`gcode:${exchangeCode}`, {
@@ -503,12 +521,12 @@ router.get(
     const sep = appRedirect.includes('?') ? '&' : '?';
     const deepLink = `${appRedirect}${sep}code=${encodeURIComponent(exchangeCode)}`;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(`<!doctype html><html><body style="font-family:-apple-system,sans-serif;text-align:center;padding:48px 24px;background:#fdf9f8;color:#1c1515">
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+    res.send(`<!doctype html><html><head><meta http-equiv="refresh" content="0;url=${escapeHtml(deepLink)}"></head><body style="font-family:-apple-system,sans-serif;text-align:center;padding:48px 24px;background:#fdf9f8;color:#1c1515">
       <div style="display:inline-block;background:#ff5459;color:#fff;font-weight:800;padding:8px 16px;border-radius:999px;margin-bottom:16px">Affordating</div>
       <h2 style="margin:8px 0">Signed in as ${escapeHtml(profile.email)}</h2>
       <p style="color:#6e6262">Returning you to the Affordating app...</p>
       <a href="${escapeHtml(deepLink)}" style="display:inline-block;margin-top:16px;padding:14px 28px;background:#a91d2e;color:#fff;border-radius:999px;text-decoration:none;font-weight:700">Open Affordating</a>
-      <script>setTimeout(function(){ window.location.href=${JSON.stringify(deepLink)}; }, 120);</script>
     </body></html>`);
   }),
 );
@@ -516,6 +534,10 @@ router.get(
 router.post(
   '/google/exchange',
   asyncHandler(async (req, res) => {
+    const exRate = await checkRateLimit(`gex:${req.ip}`, 20, 600);
+    if (!exRate.allowed) {
+      return res.status(429).json({ error: 'Too many Google sign-in attempts.' });
+    }
     const { code } = req.body || {};
     const cleanCode = String(code || '').trim();
     if (!cleanCode) {
@@ -552,6 +574,10 @@ router.post(
 router.post(
   '/google',
   asyncHandler(async (req, res) => {
+    const tokRate = await checkRateLimit(`gtok:${req.ip}`, 20, 600);
+    if (!tokRate.allowed) {
+      return res.status(429).json({ error: 'Too many Google sign-in attempts.' });
+    }
     const {
       idToken,
       accessToken,
@@ -584,12 +610,29 @@ router.post(
       verifiedLastName = info.family_name || '';
       verifiedPhoto = info.picture || '';
     } else if (accessToken) {
-      const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-        headers: { Authorization: `Bearer ${String(accessToken)}` },
-      });
-      const info = await infoRes.json();
-      if (!infoRes.ok || !info.email || info.email_verified === false) {
+      const [infoRes, tokRes] = await Promise.all([
+        fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${String(accessToken)}` },
+        }),
+        fetch(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(String(accessToken))}`,
+        ),
+      ]);
+      const [info, tokInfo] = await Promise.all([infoRes.json(), tokRes.json()]);
+      if (
+        !infoRes.ok ||
+        !tokRes.ok ||
+        !info.email ||
+        (info.email_verified !== true && info.email_verified !== 'true')
+      ) {
         return res.status(401).json({ error: 'Invalid or unverified Google access token.' });
+      }
+      if (
+        process.env.GOOGLE_CLIENT_ID &&
+        tokInfo.aud !== process.env.GOOGLE_CLIENT_ID &&
+        tokInfo.azp !== process.env.GOOGLE_CLIENT_ID
+      ) {
+        return res.status(401).json({ error: 'Google access token audience mismatch.' });
       }
       verifiedEmail = info.email;
       verifiedFirstName = info.given_name || info.name?.split(' ')[0] || 'Alex';

@@ -105,21 +105,18 @@ async function listAdminUsers() {
 
 async function getAdminByEmail(email) {
   const clean = String(email || '').trim().toLowerCase();
+  if (!clean) return null;
   const store = getStore();
   await store.init();
   if (isUsingPostgres()) {
     const { rows } = await store.getPool().query(
-      'SELECT * FROM admin_users WHERE LOWER(email) = $1 OR LOWER(name) = $1 LIMIT 1',
+      'SELECT * FROM admin_users WHERE LOWER(email) = $1 LIMIT 1',
       [clean],
     );
     return rows[0] ? mapAdminRow(rows[0]) : null;
   }
   const db = ensureJsonAdminCollections(store);
-  return (
-    db.adminUsers.find(
-      (a) => a.email.toLowerCase() === clean || (a.name || '').toLowerCase() === clean,
-    ) || null
-  );
+  return db.adminUsers.find((a) => a.email.toLowerCase() === clean) || null;
 }
 
 async function getAdminById(id) {
@@ -172,7 +169,7 @@ async function updateAdminUser(id, patch) {
     if (!current) return null;
     const next = { ...current, ...patch };
     await store.getPool().query(
-      `UPDATE admin_users SET name=$2, role=$3, password_hash=$4, mfa_enabled=$5, mfa_secret=$6, status=$7, last_login_at=$8, last_totp_step=$9
+      `UPDATE admin_users SET name=$2, role=$3, password_hash=$4, mfa_enabled=$5, mfa_secret=$6, status=$7, last_login_at=$8, last_totp_step=$9, token_version=$10
        WHERE id=$1`,
       [
         id,
@@ -184,6 +181,7 @@ async function updateAdminUser(id, patch) {
         next.status || 'active',
         next.lastLoginAt || null,
         next.lastTotpStep ?? null,
+        Number(next.tokenVersion || 0),
       ],
     );
     return next;
@@ -565,7 +563,36 @@ async function getAppConfig() {
   return { ...DEFAULT_APP_CONFIG, ...(db.appConfig || {}) };
 }
 
-async function updateAppConfig(patch, adminId, reason = '') {
+const ALLOWED_CONFIG_KEYS = new Set(Object.keys(DEFAULT_APP_CONFIG));
+
+function sanitizeConfigPatch(rawPatch) {
+  const clean = {};
+  for (const [k, v] of Object.entries(rawPatch || {})) {
+    if (!ALLOWED_CONFIG_KEYS.has(k)) continue;
+    if (k === 'mediapipeModelUrl' || k === 'padModelUrl') {
+      const s = String(v || '').trim();
+      if (s === '' || /^https:\/\/[^\s]+$/i.test(s)) {
+        clean[k] = s;
+      }
+    } else if (
+      k === 'blindDateEnabled' ||
+      k === 'storiesEnabled' ||
+      k === 'hangoutsEnabled' ||
+      k === 'showSeedData'
+    ) {
+      clean[k] = Boolean(v);
+    } else {
+      const num = Number(v);
+      if (Number.isFinite(num) && num >= 1 && num <= 3600) {
+        clean[k] = Math.round(num);
+      }
+    }
+  }
+  return clean;
+}
+
+async function updateAppConfig(rawPatch, adminId, reason = '') {
+  const patch = sanitizeConfigPatch(rawPatch);
   const store = getStore();
   await store.init();
   const prev = await getAppConfig();
@@ -725,6 +752,7 @@ function mapAdminRow(r) {
     mfaEnabled: Boolean(r.mfa_enabled),
     mfaSecret: r.mfa_secret || null,
     lastTotpStep: r.last_totp_step !== null && r.last_totp_step !== undefined ? Number(r.last_totp_step) : null,
+    tokenVersion: Number(r.token_version || 0),
     status: r.status || 'active',
     lastLoginAt: r.last_login_at ? Number(r.last_login_at) : null,
     createdAt: Number(r.created_at),

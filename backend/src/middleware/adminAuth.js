@@ -5,14 +5,14 @@ const ADMIN_JWT_TTL_MS = 15 * 60 * 1000;
 
 function getAdminSecret() {
   const configured = process.env.ADMIN_JWT_SECRET;
-  if (configured && configured.length >= 16) {
+  if (configured && configured.length >= 24) {
     return configured;
   }
   const baseJwt = process.env.JWT_SECRET;
   if (
     baseJwt &&
     baseJwt !== 'affordating-dev-secret-change-in-production' &&
-    baseJwt.length >= 16
+    baseJwt.length >= 24
   ) {
     return crypto
       .createHmac('sha256', baseJwt)
@@ -20,7 +20,7 @@ function getAdminSecret() {
       .digest('hex');
   }
   if (process.env.NODE_ENV === 'production') {
-    throw new Error('FATAL: ADMIN_JWT_SECRET or JWT_SECRET (>= 16 chars) must be set in production.');
+    throw new Error('FATAL: ADMIN_JWT_SECRET or JWT_SECRET (>= 24 chars) must be set in production.');
   }
   return 'affordating-dev-secret:admin';
 }
@@ -46,6 +46,7 @@ function signAdminJwt(admin) {
       adminId: admin.id,
       role: admin.role,
       email: admin.email,
+      tv: Number(admin.tokenVersion || 0),
       exp: Date.now() + ADMIN_JWT_TTL_MS,
     }),
   );
@@ -135,6 +136,20 @@ function safeCompare(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function readCookie(req, name) {
+  const raw = req.headers?.cookie;
+  if (!raw || typeof raw !== 'string') return '';
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
 async function authenticateAdmin(req, res, next) {
   const adminKey = req.get('x-admin-key') || '';
   const configuredKey = process.env.ADMIN_API_KEY || '';
@@ -153,10 +168,13 @@ async function authenticateAdmin(req, res, next) {
   }
 
   const header = req.headers.authorization || '';
-  if (!header.startsWith('Bearer ')) {
+  const rawToken = header.startsWith('Bearer ')
+    ? header.slice(7).trim()
+    : readCookie(req, 'aff_adm_access');
+  if (!rawToken) {
     return res.status(401).json({ error: 'Admin authentication required.' });
   }
-  const decoded = verifyAdminJwt(header.slice(7).trim());
+  const decoded = verifyAdminJwt(rawToken);
   if (!decoded?.adminId) {
     return res.status(401).json({ error: 'Admin session expired or invalid.' });
   }
@@ -164,6 +182,9 @@ async function authenticateAdmin(req, res, next) {
   const admin = await getAdminById(decoded.adminId);
   if (!admin || admin.status !== 'active') {
     return res.status(403).json({ error: 'Admin account is disabled.' });
+  }
+  if (Number(decoded.tv || 0) !== Number(admin.tokenVersion || 0)) {
+    return res.status(401).json({ error: 'Admin session revoked. Please sign in again.' });
   }
 
   req.adminActor = {

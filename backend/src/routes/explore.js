@@ -9,6 +9,7 @@ const {
 } = require('../serializers');
 const { enqueuePushNotification } = require('../services/jobs');
 const { emitToUser, emitToAll } = require('../realtime');
+const { checkRateLimit } = require('../services/redis');
 const { getAppConfig } = require('../stores/adminStore');
 const { asyncHandler } = require('../asyncHandler');
 
@@ -497,6 +498,13 @@ router.post(
   '/blind-date/join',
   requireAuth,
   asyncHandler(async (req, res) => {
+    if (req.user.onboardingStage !== 'complete') {
+      return res.status(403).json({ error: 'Complete onboarding before joining Blind Date.' });
+    }
+    const rate = await checkRateLimit(`blind_join:${req.user.id}`, 10, 3600);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: 'Too many Blind Date pairing requests. Please try later.' });
+    }
     const store = getStore();
     const meId = req.user.id;
     const allUsers = await store.listUsers();
@@ -505,6 +513,7 @@ router.post(
       if (u.id === meId) continue;
       if (u.safetySettings?.paused) continue;
       if (u.safetySettings?.blindDateOptIn === false) continue;
+      if (u.safetySettings?.allowOpenChatNotes === false) continue;
       if (u.safetySettings?.accountStatus === 'suspended' || u.safetySettings?.accountStatus === 'deactivated') {
         continue;
       }

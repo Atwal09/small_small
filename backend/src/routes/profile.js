@@ -100,7 +100,13 @@ function sanitizeSafetyPatch(currentSettings, rawPatch) {
     } else if (key === 'genderIdentityLabel' && typeof val === 'string') {
       next[key] = val.trim().slice(0, 40);
     } else if (key === 'notificationPrefs' && val && typeof val === 'object' && !Array.isArray(val)) {
-      next[key] = val;
+      const cleanPrefs = {};
+      for (const [pk, pv] of Object.entries(val)) {
+        if (typeof pk === 'string' && pk.length <= 40 && typeof pv === 'boolean') {
+          cleanPrefs[pk] = pv;
+        }
+      }
+      next[key] = cleanPrefs;
     }
   }
   return { ...currentSettings, ...next };
@@ -115,7 +121,12 @@ router.patch(
 
     if (Array.isArray(body.photos)) {
       const cleanedPhotos = body.photos
-        .filter((p) => typeof p === 'string' && !p.startsWith('file://'))
+        .filter(
+          (p) =>
+            typeof p === 'string' &&
+            p.length <= 1024 &&
+            (/^https?:\/\//i.test(p) || p.startsWith('/uploads/')),
+        )
         .slice(0, 6);
       if (cleanedPhotos.length < 2 && body.onboardingStage && body.onboardingStage !== 1) {
         return res.status(400).json({ error: 'Minimum 2 uploaded photos required.' });
@@ -147,7 +158,16 @@ router.patch(
     if (typeof body.neighborhood === 'string') {
       patch.neighborhood = body.neighborhood.trim().slice(0, 80);
     }
-    if (typeof body.latitude === 'number' && typeof body.longitude === 'number') {
+    if (
+      typeof body.latitude === 'number' &&
+      typeof body.longitude === 'number' &&
+      Number.isFinite(body.latitude) &&
+      Number.isFinite(body.longitude) &&
+      body.latitude >= -90 &&
+      body.latitude <= 90 &&
+      body.longitude >= -180 &&
+      body.longitude <= 180
+    ) {
       patch.latitude = body.latitude;
       patch.longitude = body.longitude;
     }

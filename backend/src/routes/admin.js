@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const express = require('express');
 const { getStore, isUsingPostgres } = require('../db');
-const { emitToUser, emitToAdmins, disconnectUserSockets } = require('../realtime');
+const { emitToUser, emitToAdmins, disconnectUserSockets, disconnectAdminSockets } = require('../realtime');
 const { sendPushToUser, isFcmConfigured } = require('../services/fcm');
 const {
   getRedisClient,
@@ -1201,8 +1201,11 @@ router.post(
         if (target) {
           await store.updateUser(target.id, {
             isOnline: false,
+            tokenVersion: Number(target.tokenVersion || 0) + 1,
             safetySettings: { ...target.safetySettings, accountStatus: 'suspended' },
           });
+          disconnectUserSockets(target.id);
+          await cacheDelPrefix('discover:');
         }
       }
     }
@@ -1731,7 +1734,9 @@ router.patch(
     const updated = await updateAdminUser(existing.id, {
       ...(role ? { role } : {}),
       ...(status ? { status } : {}),
+      tokenVersion: Number(existing.tokenVersion || 0) + 1,
     });
+    disconnectAdminSockets(existing.id);
     await appendAdminAuditLog({
       adminId: req.adminActor.id,
       action: 'ADMIN_ROLE_UPDATED',

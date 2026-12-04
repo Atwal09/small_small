@@ -6,8 +6,11 @@ const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
 
 function getJwtSecret() {
   const configured = process.env.JWT_SECRET;
-  if (process.env.NODE_ENV === 'production' && (!configured || configured === FALLBACK_DEV_SECRET || configured.length < 16)) {
-    throw new Error('FATAL: JWT_SECRET must be set (>= 16 chars) in production.');
+  if (
+    process.env.NODE_ENV === 'production' &&
+    (!configured || configured === FALLBACK_DEV_SECRET || configured.length < 24)
+  ) {
+    throw new Error('FATAL: JWT_SECRET must be set (>= 24 chars) in production.');
   }
   return configured || FALLBACK_DEV_SECRET;
 }
@@ -78,7 +81,7 @@ async function requireAuth(req, res, next) {
     if (!user) {
       return res.status(401).json({ error: 'Account no longer exists.' });
     }
-    if (typeof payload.tv === 'number' && payload.tv !== Number(user.tokenVersion || 0)) {
+    if (typeof payload.tv !== 'number' || payload.tv !== Number(user.tokenVersion || 0)) {
       return res.status(401).json({ error: 'Session revoked. Please sign in again.' });
     }
     if (user.safetySettings?.accountStatus === 'suspended') {

@@ -66,8 +66,9 @@ async function tryRefreshToken(): Promise<string | null> {
     try {
       const res = await fetch(`${API_BASE}/api/admin/auth/refresh`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
+        body: JSON.stringify(refreshToken ? { refreshToken } : {}),
       });
       if (!res.ok) {
         clearAdminTokens();
@@ -102,6 +103,7 @@ export async function adminFetch<T>(
     try {
       return await fetch(`${API_BASE}${path}`, {
         method,
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...(tok ? { Authorization: `Bearer ${tok}` } : {}),

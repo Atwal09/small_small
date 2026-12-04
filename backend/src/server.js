@@ -43,6 +43,9 @@ function createApp() {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
@@ -183,12 +186,12 @@ async function startServer(port = Number(process.env.PORT || 8787)) {
 
   const app = createApp();
   const server = http.createServer(app);
-  const io = initSocketIo(
-    server,
-    process.env.ALLOWED_ORIGINS
-      ? process.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim())
-      : '*',
-  );
+  const socketOrigins = process.env.ALLOWED_ORIGINS
+    ? process.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
+    : process.env.NODE_ENV === 'production'
+      ? ['https://api.affordating.co', 'https://admin.affordating.co']
+      : '*';
+  const io = initSocketIo(server, socketOrigins);
 
   return new Promise((resolve) => {
     server.listen(port, '0.0.0.0', () => {

@@ -72,7 +72,13 @@ export default function StoriesPage() {
           {list.map((s) => (
             <div key={s.id} className="overflow-hidden rounded-2xl border border-[#f2e8e8] bg-white">
               <img
-                src={s.imageUrl || s.storyImageUrl}
+                src={
+                  /^https?:\/\//i.test(s.imageUrl || s.storyImageUrl || '') ||
+                  (s.imageUrl || s.storyImageUrl || '').startsWith('/uploads/')
+                    ? s.imageUrl || s.storyImageUrl
+                    : ''
+                }
+                referrerPolicy="no-referrer"
                 alt=""
                 className="h-44 w-full object-cover"
               />

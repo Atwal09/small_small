@@ -566,7 +566,9 @@ router.post(
       padModelExecuted &&
       padLiveConfidence !== null &&
       padLiveConfidence >= 0.78 &&
-      riskIndicators.length === 0
+      riskIndicators.length === 0 &&
+      storedFrameMeta.length >= 1 &&
+      (process.env.NODE_ENV !== 'production' || Boolean(process.env.PAD_TFLITE_MODEL_URL))
     ) {
       finalStatus = 'VERIFIED';
       manualReviewStatus = 'auto_approved';

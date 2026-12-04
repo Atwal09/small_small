@@ -16,8 +16,7 @@ function initSocketIo(httpServer, corsOrigin) {
 
   ioInstance.use(async (socket, next) => {
     try {
-      const token =
-        socket.handshake.auth?.token || socket.handshake.query?.token || '';
+      const token = socket.handshake.auth?.token || '';
       const roleHint = socket.handshake.auth?.actorType;
       const strToken = String(token || '').trim();
       if (!strToken) {
@@ -30,7 +29,11 @@ function initSocketIo(httpServer, corsOrigin) {
           return next(new Error('Unauthorized'));
         }
         const admin = await getAdminById(adminPayload.adminId);
-        if (!admin || admin.status !== 'active') {
+        if (
+          !admin ||
+          admin.status !== 'active' ||
+          Number(adminPayload.tv || 0) !== Number(admin.tokenVersion || 0)
+        ) {
           return next(new Error('Unauthorized'));
         }
         socket.adminActor = {
@@ -47,7 +50,11 @@ function initSocketIo(httpServer, corsOrigin) {
         const adminPayload = verifyAdminJwt(strToken);
         if (adminPayload?.adminId) {
           const admin = await getAdminById(adminPayload.adminId);
-          if (admin && admin.status === 'active') {
+          if (
+            admin &&
+            admin.status === 'active' &&
+            Number(adminPayload.tv || 0) === Number(admin.tokenVersion || 0)
+          ) {
             socket.adminActor = { id: admin.id, role: admin.role, email: admin.email };
             return next();
           }
@@ -65,7 +72,7 @@ function initSocketIo(httpServer, corsOrigin) {
       ) {
         return next(new Error('Unauthorized'));
       }
-      if (typeof payload.tv === 'number' && payload.tv !== Number(user.tokenVersion || 0)) {
+      if (typeof payload.tv !== 'number' || payload.tv !== Number(user.tokenVersion || 0)) {
         return next(new Error('Unauthorized'));
       }
 
@@ -79,6 +86,7 @@ function initSocketIo(httpServer, corsOrigin) {
   ioInstance.on('connection', (socket) => {
     if (socket.adminActor) {
       socket.join('admin:all');
+      socket.join(`admin:${socket.adminActor.id}`);
       socket.join(`admin:role:${socket.adminActor.role}`);
       socket.emit('admin:connected', { adminId: socket.adminActor.id });
       return;
@@ -87,9 +95,13 @@ function initSocketIo(httpServer, corsOrigin) {
     const userRoom = `user:${socket.userId}`;
     socket.join(userRoom);
     socket.emit('connected', { userId: socket.userId });
+    let lastTypingAt = 0;
 
     socket.on('typing:start', async (rawPayload) => {
       try {
+        const nowTs = Date.now();
+        if (nowTs - lastTypingAt < 200) return;
+        lastTypingAt = nowTs;
         if (!rawPayload || typeof rawPayload !== 'object') return;
         const { recipientId, conversationId } = rawPayload;
         if (typeof recipientId !== 'string' || typeof conversationId !== 'string') return;
@@ -126,6 +138,7 @@ function initSocketIo(httpServer, corsOrigin) {
         ) {
           return;
         }
+        if (await store.isBlockedBetween(socket.userId, recipientId)) return;
         ioInstance.to(`user:${recipientId}`).emit('typing:stop', {
           userId: socket.userId,
           conversationId,
@@ -159,6 +172,11 @@ function disconnectUserSockets(userId) {
   ioInstance.in(`user:${userId}`).disconnectSockets(true);
 }
 
+function disconnectAdminSockets(adminId) {
+  if (!ioInstance) return;
+  ioInstance.in(`admin:${adminId}`).disconnectSockets(true);
+}
+
 function closeSocketIo() {
   if (ioInstance) {
     ioInstance.close();
@@ -172,5 +190,6 @@ module.exports = {
   emitToAdmins,
   emitToAll,
   disconnectUserSockets,
+  disconnectAdminSockets,
   closeSocketIo,
 };

@@ -11,9 +11,7 @@ function createPool() {
       !/localhost|127\.0\.0\.1/.test(connectionString) &&
       process.env.DATABASE_SSL !== 'false');
 
-  const strictSsl =
-    Boolean(process.env.DATABASE_CA_CERT || process.env.DATABASE_SSL_STRICT === 'true') &&
-    process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false';
+  const strictSsl = process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false';
 
   const sslConfig = useSsl
     ? {

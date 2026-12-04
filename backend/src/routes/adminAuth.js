@@ -23,6 +23,43 @@ const { asyncHandler } = require('../asyncHandler');
 const router = express.Router();
 const REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+function readCookie(req, name) {
+  const raw = req.headers?.cookie;
+  if (!raw || typeof raw !== 'string') return '';
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
+function setAdminAuthCookies(res, accessToken, refreshToken) {
+  const isProd = process.env.NODE_ENV === 'production';
+  const common = {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
+    path: '/',
+  };
+  res.cookie('aff_adm_access', accessToken, { ...common, maxAge: 15 * 60 * 1000 });
+  res.cookie('aff_adm_refresh', refreshToken, { ...common, maxAge: REFRESH_TTL_MS });
+}
+
+function clearAdminAuthCookies(res) {
+  const isProd = process.env.NODE_ENV === 'production';
+  const common = {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
+    path: '/',
+  };
+  res.clearCookie('aff_adm_access', common);
+  res.clearCookie('aff_adm_refresh', common);
+}
+
 function hashToken(raw) {
   return crypto.createHash('sha256').update(String(raw)).digest('hex');
 }
@@ -37,8 +74,11 @@ router.post(
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
-    const rate = await checkRateLimit(`admin_login:${req.ip}:${cleanEmail}`, 10, 900);
-    if (!rate.allowed) {
+    const [rate, acctRate] = await Promise.all([
+      checkRateLimit(`admin_login:${req.ip}:${cleanEmail}`, 10, 900),
+      checkRateLimit(`admin_login_acct:${cleanEmail}`, 12, 900),
+    ]);
+    if (!rate.allowed || !acctRate.allowed) {
       return res.status(429).json({
         error: 'Too many failed login attempts. Please wait 15 minutes.',
       });
@@ -90,6 +130,7 @@ router.post(
       ipAddress: req.ip || '',
     });
 
+    setAdminAuthCookies(res, accessToken, refreshToken);
     res.json({
       accessToken,
       refreshToken,
@@ -112,7 +153,7 @@ router.post(
     if (!rate.allowed) {
       return res.status(429).json({ error: 'Too many refresh requests.' });
     }
-    const { refreshToken } = req.body || {};
+    const refreshToken = req.body?.refreshToken || readCookie(req, 'aff_adm_refresh');
     if (!refreshToken) {
       return res.status(400).json({ error: 'Refresh token required.' });
     }
@@ -137,8 +178,10 @@ router.post(
       expiresAt: Date.now() + REFRESH_TTL_MS,
     });
 
+    const nextAccess = signAdminJwt(admin);
+    setAdminAuthCookies(res, nextAccess, nextRefresh);
     res.json({
-      accessToken: signAdminJwt(admin),
+      accessToken: nextAccess,
       refreshToken: nextRefresh,
       expiresInSec: 900,
       admin: {
@@ -156,10 +199,19 @@ router.post(
   '/logout',
   authenticateAdmin,
   asyncHandler(async (req, res) => {
-    const { refreshToken } = req.body || {};
+    const refreshToken = req.body?.refreshToken || readCookie(req, 'aff_adm_refresh');
     if (refreshToken) {
       await deleteAdminRefreshToken(hashToken(refreshToken));
     }
+    if (req.adminActor?.id && req.adminActor.id !== 'adm_api_key') {
+      const current = await getAdminById(req.adminActor.id);
+      if (current) {
+        await updateAdminUser(current.id, {
+          tokenVersion: Number(current.tokenVersion || 0) + 1,
+        });
+      }
+    }
+    clearAdminAuthCookies(res);
     await appendAdminAuditLog({
       adminId: req.adminActor.id,
       action: 'ADMIN_LOGOUT',
@@ -185,6 +237,16 @@ router.post(
     if (req.adminActor.id === 'adm_api_key') {
       return res.status(400).json({ error: 'MFA setup requires a named admin account.' });
     }
+    const admin = await getAdminById(req.adminActor.id);
+    if (admin?.mfaEnabled) {
+      const currentCode = req.body?.currentCode;
+      const totp = verifyTotpCode(admin.mfaSecret, currentCode, admin.lastTotpStep ?? null);
+      if (!totp.valid) {
+        return res.status(403).json({
+          error: 'Current authenticator code required to rotate existing MFA.',
+        });
+      }
+    }
     const secret = generateTotpSecret();
     await updateAdminUser(req.adminActor.id, { mfaSecret: secret });
     const otpauthUrl = `otpauth://totp/AfforDatingAdmin:${encodeURIComponent(req.adminActor.email)}?secret=${secret}&issuer=AfforDatingAdmin`;
@@ -198,6 +260,10 @@ router.post(
   asyncHandler(async (req, res) => {
     if (req.adminActor.id === 'adm_api_key') {
       return res.status(400).json({ error: 'MFA enable requires a named admin account.' });
+    }
+    const rate = await checkRateLimit(`admin_mfa:${req.adminActor.id}`, 8, 600);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: 'Too many MFA verification attempts.' });
     }
     const { code } = req.body || {};
     const admin = await getAdminById(req.adminActor.id);

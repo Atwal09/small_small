@@ -193,10 +193,14 @@ CREATE TABLE IF NOT EXISTS admin_users (
   password_hash TEXT NOT NULL,
   mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   mfa_secret TEXT,
+  last_totp_step BIGINT,
+  token_version INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'active',
   last_login_at BIGINT,
   created_at BIGINT NOT NULL
 );
+
+ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS admin_refresh_tokens (
   token_hash TEXT PRIMARY KEY,
